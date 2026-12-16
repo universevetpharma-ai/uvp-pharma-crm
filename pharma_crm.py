@@ -83,9 +83,10 @@ SCHEMA = {
     "parties": ["id", "name", "party_type", "town", "mobile", "category", "assigned_mr"],
     "dcr_logs": ["id", "visit_date", "timestamp", "mr_name", "party_name", "party_type", "town", "products_detailed", "sample_product", "sample_qty", "pob_amount", "next_followup", "gps_location", "remarks", "pob_details", "pob_stockist", "route_name", "sample_amount"],
     "stockist_payments": ["id", "entry_date", "mr_name", "stockist_name", "town", "opening_stock", "secondary_sale", "closing_stock", "collection_amount", "pending_due", "next_due_date", "remarks"],
+    "doctor_mr_payments": ["id", "entry_date", "mr_name", "stockist_name", "doctor_name", "town", "amount_paid", "payment_mode", "reference_no", "stockist_settled", "remarks"],
     "sample_requisitions": ["id", "req_date", "for_month", "mr_name", "monthly_sale", "allowed_budget", "product_name", "qty", "pts_rate", "total_value", "status"],
-    "special_deals": ["id", "deal_date", "mr_name", "doctor_or_chemist", "town", "product_name", "committed_qty", "additional_free_qty", "lifted_qty", "released_free_qty", "deadline_date", "status", "remarks"],
-    "doctor_yearly_targets": ["id", "doctor_name", "doctor_mobile", "town", "assigned_mr", "start_date", "end_date", "yearly_target_amount", "promised_article", "status"],
+    "special_deals": ["id", "deal_date", "mr_name", "doctor_or_chemist", "town", "product_name", "committed_qty", "additional_free_qty", "lifted_qty", "released_free_qty", "deadline_date", "status", "remarks", "bill_no", "bill_file_path"],
+    "doctor_yearly_targets": ["id", "doctor_name", "doctor_mobile", "town", "assigned_mr", "linked_medical", "start_date", "end_date", "yearly_target_amount", "promised_article", "status"],
     "pob_bills": ["id", "upload_date", "mr_name", "doctor_name", "stockist_name", "chemist_name", "bill_no", "bill_date", "uvp_bill_amount", "bill_file_path", "verification_status"],
     "route_plans": ["id", "plan_date", "mr_name", "planned_route", "actual_route", "is_deviated", "deviation_reason", "status"]
 }
@@ -108,7 +109,7 @@ def get_gsheet_client():
         creds_dict = dict(st.secrets["gcp_service_account"])
         creds = Credentials.from_service_account_info(creds_dict, scopes=SCOPES)
     else:
-        st.error("google_key.json not found! Please place google_key.json inside the application folder.")
+        st.error("google_key.json not found! Please place google_key.json inside the application folder or configure Secrets.")
         st.stop()
     gc = gspread.authorize(creds)
     gc.set_timeout(30)
@@ -128,7 +129,7 @@ def get_spreadsheet():
 
 @st.cache_resource
 def init_cloud_tabs_once():
-    """Runs once per server boot to ensure all 11 tabs and headers exist."""
+    """Runs once per server boot to ensure all tabs and headers exist."""
     sh = get_spreadsheet()
     for attempt in range(3):
         try:
@@ -151,9 +152,9 @@ def init_cloud_tabs_once():
                 ws.update(range_name="A1", values=[headers])
     return True
 
-@st.cache_data(ttl=300, show_spinner=False)
+@st.cache_data(ttl=60, show_spinner=False)
 def load_all_tabs_batch():
-    """Reads ALL 11 tabs in ONE SINGLE API call with auto-retry on slow mobile networks."""
+    """Reads ALL tabs in ONE SINGLE API call with auto-retry on slow mobile networks."""
     sh = get_spreadsheet()
     ranges = [f"'{tab}'!A1:Z2000" for tab in SCHEMA.keys()]
     for attempt in range(3):
@@ -224,8 +225,9 @@ def update_tab_cell(tab_name, row_id, updates_dict):
         if str(r.get("id")).strip() == str(row_id).strip():
             sheet_row = idx + 2
             for col_name, new_val in updates_dict.items():
-                col_idx = headers.index(col_name) + 1
-                ws.update_cell(sheet_row, col_idx, str(new_val))
+                if col_name in headers:
+                    col_idx = headers.index(col_name) + 1
+                    ws.update_cell(sheet_row, col_idx, str(new_val))
             break
     load_all_tabs_batch.clear()
 
@@ -242,7 +244,7 @@ def delete_tab_row_by_id(tab_name, row_id):
 def clear_transactions_keep_masters():
     """Clears all daily logs & trial entries while keeping Products, MRs, Stockists, and Yearly Targets safe."""
     sh = get_spreadsheet()
-    tx_tabs = ["parties", "dcr_logs", "stockist_payments", "sample_requisitions", "special_deals", "pob_bills", "route_plans"]
+    tx_tabs = ["parties", "dcr_logs", "stockist_payments", "doctor_mr_payments", "sample_requisitions", "special_deals", "pob_bills", "route_plans"]
     for tab_name in tx_tabs:
         ws = sh.worksheet(tab_name)
         ws.clear()
@@ -309,9 +311,9 @@ if role == "MR Field Portal":
         "1. Daily Call & Leave Entry",
         "2. Weekly Route Plan",
         "3. Today's Follow-Ups",
-        "4. Stockist & Payments",
-        "5. Stockist POB Bill Upload",
-        "6. Special Setting / Deals",
+        "4. Stockist & Dr Payments",
+        "5. Yearly Target Bill Upload",
+        "6. Extra Scheme & Bill Proof",
         "7. Month-End Sample Req"
     ])
 
@@ -664,19 +666,67 @@ if role == "MR Field Portal":
             st.success("All caught up! No pending follow-ups for today.")
 
     # --------------------------------------------------------------------------
-    # TAB 4: STOCKIST & PAYMENTS
+    # TAB 4: STOCKIST & DOCTOR DIRECT PAYMENT COLLECTION (FOR STOCKIST RECOVERY)
     # --------------------------------------------------------------------------
     with tab4:
-        st.subheader("Stockist Secondary Movement & Payment Collection")
         mr_stockists = stockists_df[stockists_df["assigned_mr"] == selected_mr] if not stockists_df.empty else pd.DataFrame()
         st_options = mr_stockists["firm_name"].tolist() if not mr_stockists.empty else (stockists_df["firm_name"].tolist() if not stockists_df.empty else [])
+        mr_parties = parties_df[parties_df["assigned_mr"] == selected_mr] if not parties_df.empty else pd.DataFrame()
+        doc_names_list = sorted(list(set(mr_parties["name"].dropna().astype(str).str.strip().tolist()))) if not mr_parties.empty else []
+
+        st.subheader("1) 💵 Doctor / Party Payment Collected by MR (For Stockist Account)")
+        st.info("Log payments given directly by a Doctor/Medical Store to you (MR) against a Stockist's account. This helps the company track stockist recoveries accurately.")
 
         if not st_options:
             st.warning("No Stockists registered in Master yet. Ask Admin to add Stockists in Tab 6.")
         else:
+            with st.form("doc_mr_payment_form", clear_on_submit=True):
+                dp1, dp2, dp3 = st.columns(3)
+                dp_stockist = dp1.selectbox("Against Stockist Account *", st_options)
+                dp_doc_choice = dp2.selectbox("Doctor / Medical Store Name *", ["-- Type New Name Below --"] + doc_names_list)
+                dp_doc_custom = dp3.text_input("Or Type Doctor / Store Name:")
+
+                dp4, dp5, dp6 = st.columns(3)
+                dp_town = dp4.text_input("Town / Village *", placeholder="e.g., Sayla")
+                dp_amt = dp5.number_input("Amount Collected by MR (₹) *", min_value=100, step=500, value=1000)
+                dp_mode = dp6.selectbox("Payment Mode *", ["Cash", "UPI / GPay / PhonePe", "Cheque", "NEFT / RTGS"])
+
+                dp7, dp8 = st.columns([1.2, 2])
+                dp_ref = dp7.text_input("Cheque / UPI Ref / Receipt No.")
+                dp_rem = dp8.text_input("Remarks / Narration", placeholder="e.g., Doctor paid cash to deposit with Stockist")
+
+                if st.form_submit_button("Save Doctor Payment Received by MR", use_container_width=True):
+                    final_dp_doc = dp_doc_custom.strip() if dp_doc_custom.strip() else (dp_doc_choice if dp_doc_choice != "-- Type New Name Below --" else "")
+                    if not final_dp_doc or not dp_town.strip():
+                        st.error("Doctor/Store Name and Town are mandatory.")
+                    else:
+                        append_tab_row("doctor_mr_payments", {
+                            "entry_date": today_str,
+                            "mr_name": selected_mr,
+                            "stockist_name": dp_stockist,
+                            "doctor_name": final_dp_doc,
+                            "town": dp_town.strip(),
+                            "amount_paid": dp_amt,
+                            "payment_mode": dp_mode,
+                            "reference_no": dp_ref.strip(),
+                            "stockist_settled": "Pending Settlement",
+                            "remarks": dp_rem.strip()
+                        })
+                        st.success(f"Recorded **₹ {dp_amt:,.0f}** collected from **{final_dp_doc}** under **{dp_stockist}** account!")
+                        st.rerun()
+
+        all_doc_pay = read_tab("doctor_mr_payments")
+        my_doc_pay = all_doc_pay[all_doc_pay["mr_name"] == selected_mr] if not all_doc_pay.empty else pd.DataFrame()
+        if not my_doc_pay.empty:
+            st.markdown("#### Your Logged Doctor Payments (Against Stockist Accounts)")
+            st.dataframe(my_doc_pay.iloc[::-1][["entry_date", "stockist_name", "doctor_name", "town", "amount_paid", "payment_mode", "reference_no", "stockist_settled"]], use_container_width=True, hide_index=True)
+
+        st.markdown("---")
+        st.subheader("2) Stockist Secondary Movement & Direct Stockist Payment")
+        if st_options:
             with st.form("payment_form", clear_on_submit=True):
                 sc1, sc2 = st.columns(2)
-                st_name = sc1.selectbox("Select Authorized Stockist *", st_options)
+                st_name = sc1.selectbox("Select Authorized Stockist *", st_options, key="st_main_sel")
                 st_city_default = stockists_df[stockists_df["firm_name"] == st_name]["city"].values[0]
                 st_town = sc2.text_input("City / HQ", value=st_city_default, disabled=True)
 
@@ -686,7 +736,7 @@ if role == "MR Field Portal":
                 cl_stock = sc5.number_input("Closing Stock (₹)", min_value=0, step=1000)
 
                 sc6, sc7, sc8 = st.columns(3)
-                coll_amt = sc6.number_input("Payment Collected Today (₹)", min_value=0, step=500)
+                coll_amt = sc6.number_input("Direct Stockist Payment to Company (₹)", min_value=0, step=500)
                 pend_due = sc7.number_input("Total Pending Due (₹)", min_value=0, step=500)
                 due_dt = sc8.date_input("Next Payment Commitment Date", value=date.today() + timedelta(days=7))
 
@@ -704,14 +754,16 @@ if role == "MR Field Portal":
         all_pay = read_tab("stockist_payments")
         my_pay = all_pay[all_pay["mr_name"] == selected_mr] if not all_pay.empty else pd.DataFrame()
         if not my_pay.empty:
-            st.markdown("#### Recent Stockist & Collection Entries")
-            st.dataframe(my_pay[["entry_date", "stockist_name", "town", "closing_stock", "collection_amount", "pending_due", "next_due_date"]], use_container_width=True, hide_index=True)
+            st.markdown("#### Recent Stockist & Direct Collection Entries")
+            st.dataframe(my_pay.iloc[::-1][["entry_date", "stockist_name", "town", "closing_stock", "collection_amount", "pending_due", "next_due_date"]], use_container_width=True, hide_index=True)
 
     # --------------------------------------------------------------------------
-    # TAB 5: POB BILL UPLOAD
+    # TAB 5: YEARLY TARGET BILL UPLOAD (MULTI-DOCTOR PER MEDICAL STORE MAPPING)
     # --------------------------------------------------------------------------
     with tab5:
-        st.subheader("Upload Stockist POB Bill (For Doctor Yearly Target Credit)")
+        st.subheader("Upload Stockist Bill (For Doctor Yearly Target & Medical Store Breakdown)")
+        st.caption("If 4-5 target doctors work under 1 Medical Store, select both the Medical Store and the specific Doctor so each doctor's yearly ledger stays 100% accurate.")
+
         all_targets = read_tab("doctor_yearly_targets")
         yearly_docs = all_targets[(all_targets["assigned_mr"] == selected_mr) & (all_targets["status"] == "Active")] if not all_targets.empty else pd.DataFrame()
         doc_options = yearly_docs["doctor_name"].tolist() if not yearly_docs.empty else (all_targets["doctor_name"].tolist() if not all_targets.empty else [])
@@ -719,30 +771,35 @@ if role == "MR Field Portal":
         mr_stockists = stockists_df[stockists_df["assigned_mr"] == selected_mr] if not stockists_df.empty else pd.DataFrame()
         stockist_opts = mr_stockists["firm_name"].tolist() if not mr_stockists.empty else (stockists_df["firm_name"].tolist() if not stockists_df.empty else [])
 
+        medical_stores_df = parties_df[parties_df["party_type"] == "Medical Store"] if not parties_df.empty else pd.DataFrame()
+        known_medicals = sorted(list(set(medical_stores_df["name"].dropna().astype(str).str.strip().tolist()))) if not medical_stores_df.empty else []
+
         if not doc_options or not stockist_opts:
             st.warning("Ensure both Stockist Master and Doctor Yearly Target Contracts are added in Admin Master Setup.")
         else:
             with st.form("pob_bill_form", clear_on_submit=True):
-                b1, b2, b3 = st.columns(3)
+                b1, b2, b3, b4 = st.columns([1.3, 1.3, 1.3, 1.3])
                 sel_doc = b1.selectbox("Credit to Doctor Name *", doc_options)
                 sel_stockist = b2.selectbox("Authorized Stockist Name *", stockist_opts)
-                chem_name = b3.text_input("Supplied to Chemist / Clinic Name *")
+                sel_chem_drop = b3.selectbox("Supplied Medical Store *", ["-- Type New Store Below --"] + known_medicals)
+                chem_name_txt = b4.text_input("Or Type Medical Store Name:")
 
-                b4, b5, b6 = st.columns(3)
-                bill_no = b4.text_input("Stockist Invoice / Bill No. *").strip().upper()
-                bill_dt = b5.date_input("Invoice Date *", value=date.today())
-                uvp_amt = b6.number_input("Universe Vet Pharma Net Amount (₹) *", min_value=100.0, step=500.0)
+                b5, b6, b7 = st.columns(3)
+                bill_no = b5.text_input("Stockist Invoice / Bill No. *").strip().upper()
+                bill_dt = b6.date_input("Invoice Date *", value=date.today())
+                uvp_amt = b7.number_input("Universe Vet Pharma Net Amount (₹) *", min_value=100.0, step=500.0)
 
                 bill_file = st.file_uploader("Upload Stockist Invoice Photo / PDF *", type=["jpg", "jpeg", "png", "pdf"])
 
-                if st.form_submit_button("Upload POB Bill for Verification", use_container_width=True):
-                    if not bill_no or not chem_name or bill_file is None:
-                        st.error("All fields including Stockist Bill Number, Chemist Name, and Invoice Photo/PDF are required.")
+                if st.form_submit_button("Upload Bill for Yearly Target Credit", use_container_width=True):
+                    final_chem_name = chem_name_txt.strip() if chem_name_txt.strip() else (sel_chem_drop if sel_chem_drop != "-- Type New Store Below --" else "")
+                    if not bill_no or not final_chem_name or bill_file is None:
+                        st.error("All fields including Stockist Bill Number, Medical Store Name, and Invoice Photo/PDF are required.")
                     else:
                         existing_bills = read_tab("pob_bills")
-                        dup_check = existing_bills[(existing_bills["stockist_name"] == sel_stockist) & (existing_bills["bill_no"].astype(str).str.upper() == bill_no)] if not existing_bills.empty else pd.DataFrame()
+                        dup_check = existing_bills[(existing_bills["stockist_name"] == sel_stockist) & (existing_bills["bill_no"].astype(str).str.upper() == bill_no) & (existing_bills["doctor_name"] == sel_doc)] if not existing_bills.empty else pd.DataFrame()
                         if not dup_check.empty:
-                            st.error(f"DUPLICATE BLOCKED: Invoice No. **{bill_no}** from **{sel_stockist}** has already been submitted!")
+                            st.error(f"DUPLICATE BLOCKED: Invoice No. **{bill_no}** for **{sel_doc}** has already been submitted!")
                         else:
                             safe_filename = f"{datetime.now().strftime('%Y%m%d%H%M%S')}_{sel_stockist.replace(' ', '_')}_{bill_no}_{bill_file.name}"
                             file_path = os.path.join(UPLOAD_DIR, safe_filename)
@@ -751,25 +808,25 @@ if role == "MR Field Portal":
 
                             append_tab_row("pob_bills", {
                                 "upload_date": today_str, "mr_name": selected_mr, "doctor_name": sel_doc,
-                                "stockist_name": sel_stockist, "chemist_name": chem_name.strip(), "bill_no": bill_no,
+                                "stockist_name": sel_stockist, "chemist_name": final_chem_name, "bill_no": bill_no,
                                 "bill_date": str(bill_dt), "uvp_bill_amount": uvp_amt, "bill_file_path": file_path,
                                 "verification_status": "Pending"
                             })
-                            st.success(f"Invoice **{bill_no}** from **{sel_stockist}** (₹{uvp_amt:,.0f}) uploaded for **{sel_doc}**.")
+                            st.success(f"Invoice **{bill_no}** (₹{uvp_amt:,.0f}) via **{final_chem_name}** uploaded for **{sel_doc}**.")
                             st.rerun()
 
         all_bills = read_tab("pob_bills")
         my_bills = all_bills[all_bills["mr_name"] == selected_mr] if not all_bills.empty else pd.DataFrame()
         if not my_bills.empty:
-            st.markdown("#### Uploaded POB Bills Status")
-            st.dataframe(my_bills[["upload_date", "doctor_name", "stockist_name", "chemist_name", "bill_no", "bill_date", "uvp_bill_amount", "verification_status"]], use_container_width=True, hide_index=True)
+            st.markdown("#### Uploaded Yearly Target Bills Status")
+            st.dataframe(my_bills.iloc[::-1][["upload_date", "doctor_name", "chemist_name", "stockist_name", "bill_no", "bill_date", "uvp_bill_amount", "verification_status"]], use_container_width=True, hide_index=True)
 
     # --------------------------------------------------------------------------
-    # TAB 6: SPECIAL SETTING / DEALS (PROPOSAL ONLY — LOCKED UNTIL CEO APPROVAL)
+    # TAB 6: EXTRA SCHEME / SPECIAL SETTING + MANDATORY BILL PHOTO PROOF AFTER APPROVAL
     # --------------------------------------------------------------------------
     with tab6:
-        st.subheader("Special Product Setting & Scheme Proposal (Subject to CEO Approval)")
-        st.info("Note: Submit special free-goods scheme proposals here. Make final commitments to customers only after CEO approval.")
+        st.subheader("1) Request Extra Scheme / Special Deal (Subject to CEO Approval)")
+        st.info("Submit special free-goods scheme proposals here. Once CEO approves, upload the Stockist Bill Photo below for 100% transparency.")
         prod_list = products_df["name"].tolist() if not products_df.empty else []
         with st.form("special_deal_form", clear_on_submit=True):
             sd1, sd2, sd3 = st.columns(3)
@@ -784,13 +841,14 @@ if role == "MR Field Portal":
 
             sd_rem = st.text_input("Justification / Competitor Scheme Details")
 
-            if st.form_submit_button("Submit Scheme Proposal for CEO Approval", use_container_width=True):
+            if st.form_submit_button("Submit Extra Scheme Proposal for CEO Approval", use_container_width=True):
                 if sd_party and sd_town:
                     append_tab_row("special_deals", {
                         "deal_date": today_str, "mr_name": selected_mr, "doctor_or_chemist": sd_party.strip(),
                         "town": sd_town.strip(), "product_name": sd_prod, "committed_qty": sd_commit,
                         "additional_free_qty": sd_free, "lifted_qty": 0, "released_free_qty": 0,
-                        "deadline_date": str(sd_deadline), "status": "Pending CEO Approval", "remarks": sd_rem.strip()
+                        "deadline_date": str(sd_deadline), "status": "Pending CEO Approval",
+                        "remarks": sd_rem.strip(), "bill_no": "", "bill_file_path": ""
                     })
                     st.success(f"Proposal submitted for **{sd_party}**! Awaiting CEO approval.")
                     st.rerun()
@@ -798,8 +856,37 @@ if role == "MR Field Portal":
         all_deals = read_tab("special_deals")
         my_deals = all_deals[all_deals["mr_name"] == selected_mr] if not all_deals.empty else pd.DataFrame()
         if not my_deals.empty:
-            st.markdown("#### Your Special Scheme Proposals & Approval Status")
-            st.dataframe(my_deals[["deal_date", "doctor_or_chemist", "town", "product_name", "committed_qty", "additional_free_qty", "lifted_qty", "released_free_qty", "deadline_date", "status"]], use_container_width=True, hide_index=True)
+            st.markdown("#### Your Extra Scheme Proposals & Live CEO Approval Status")
+            st.dataframe(my_deals.iloc[::-1][["id", "deal_date", "doctor_or_chemist", "town", "product_name", "committed_qty", "additional_free_qty", "status", "bill_no"]], use_container_width=True, hide_index=True)
+
+            approved_deals = my_deals[my_deals["status"].astype(str).str.contains("Approved", case=False, na=False)]
+            if not approved_deals.empty:
+                st.markdown("---")
+                st.subheader("2) 📸 Upload Stockist Bill Photo Proof for Approved Extra Scheme")
+                with st.form("scheme_bill_proof_form", clear_on_submit=True):
+                    sp1, sp2, sp3 = st.columns([1.5, 1.2, 1.5])
+                    deal_labels = [f"ID #{r['id']} — {r['doctor_or_chemist']} ({r['product_name']}: {r['committed_qty']}+{r['additional_free_qty']})" for _, r in approved_deals.iterrows()]
+                    deal_map = {lbl: r["id"] for lbl, (_, r) in zip(deal_labels, approved_deals.iterrows())}
+                    chosen_deal_lbl = sp1.selectbox("Select Approved Extra Scheme *", deal_labels)
+                    scheme_bill_no = sp2.text_input("Stockist Invoice / Bill No. *").strip().upper()
+                    scheme_bill_file = sp3.file_uploader("Upload Bill Photo / PDF *", type=["jpg", "jpeg", "png", "pdf"])
+
+                    if st.form_submit_button("Attach Bill Photo Proof to Approved Scheme", use_container_width=True):
+                        if not scheme_bill_no or scheme_bill_file is None:
+                            st.error("Please enter Invoice Number and attach the Bill Photo.")
+                        else:
+                            target_deal_id = deal_map[chosen_deal_lbl]
+                            s_fname = f"SCHEME_{datetime.now().strftime('%Y%m%d%H%M%S')}_{scheme_bill_no}_{scheme_bill_file.name}"
+                            s_fpath = os.path.join(UPLOAD_DIR, s_fname)
+                            with open(s_fpath, "wb") as f:
+                                f.write(scheme_bill_file.getbuffer())
+
+                            update_tab_cell("special_deals", target_deal_id, {
+                                "bill_no": scheme_bill_no,
+                                "bill_file_path": s_fpath
+                            })
+                            st.success(f"Bill Photo (**{scheme_bill_no}**) attached to Deal ID #{target_deal_id}!")
+                            st.rerun()
 
     # --------------------------------------------------------------------------
     # TAB 7: MONTH-END SAMPLE REQUISITION
@@ -873,22 +960,26 @@ else:
     st.markdown('<div class="sub-header">Connected Live to Private Cloud Database: UVP_CRM_Database</div>', unsafe_allow_html=True)
 
     ceo_tabs = st.tabs([
-        "1. Live KPIs, ROI & Incentive",
+        "1. Live KPIs & Stockist Pressure",
         "2. Route Plans & Leave Log",
-        "3. Doctor Yearly Targets & WhatsApp",
-        "4. POB Bill Verification",
-        "5. Special Settings & 8% Samples",
+        "3. Doctor Targets, Medicals & WhatsApp",
+        "4. Yearly Target Bill Verification",
+        "5. Extra Schemes (Bill Proof) & Samples",
         "6. Master Setup & Excel MIS"
     ])
 
     all_dcr = read_tab("dcr_logs")
     all_pay = read_tab("stockist_payments")
+    all_doc_pay = read_tab("doctor_mr_payments")
     all_reqs = read_tab("sample_requisitions")
     all_deals = read_tab("special_deals")
     all_targets = read_tab("doctor_yearly_targets")
     all_bills = read_tab("pob_bills")
     all_routes = read_tab("route_plans")
 
+    # --------------------------------------------------------------------------
+    # CEO TAB 1: LIVE KPIs, STOCKIST RECOVERY PRESSURE, ROI & INCENTIVE
+    # --------------------------------------------------------------------------
     with ceo_tabs[0]:
         col_f1, col_f2, col_f3, col_f4 = st.columns(4)
         curr_mon = date.today() - timedelta(days=date.today().weekday())
@@ -901,23 +992,39 @@ else:
         filt_dcr = filt_all[filt_all["party_type"] != "Leave / Non-Field"] if not filt_all.empty else filt_all
         filt_leaves = filt_all[filt_all["party_type"] == "Leave / Non-Field"] if not filt_all.empty else pd.DataFrame()
         filt_pay = all_pay[(all_pay["entry_date"] >= str(start_dt)) & (all_pay["entry_date"] <= str(end_dt))] if not all_pay.empty else all_pay
+        filt_doc_pay = all_doc_pay[(all_doc_pay["entry_date"] >= str(start_dt)) & (all_doc_pay["entry_date"] <= str(end_dt))] if not all_doc_pay.empty else all_doc_pay
 
         k1, k2, k3, k4, k5 = st.columns(5)
         total_calls = len(filt_dcr)
         total_pob = pd.to_numeric(filt_dcr["pob_amount"], errors="coerce").sum() if not filt_dcr.empty else 0
         total_coll = pd.to_numeric(filt_pay["collection_amount"], errors="coerce").sum() if not filt_pay.empty else 0
-        total_samples = pd.to_numeric(filt_dcr["sample_qty"], errors="coerce").sum() if not filt_dcr.empty else 0
+        total_dr_mr_coll = pd.to_numeric(filt_doc_pay["amount_paid"], errors="coerce").sum() if not filt_doc_pay.empty else 0
         total_sample_cost = pd.to_numeric(filt_dcr["sample_amount"], errors="coerce").sum() if not filt_dcr.empty else 0
 
         k1.metric("Field Calls", f"{total_calls}")
         k2.metric("POB Booked", f"₹ {total_pob:,.0f}")
-        k3.metric("Collection", f"₹ {total_coll:,.0f}")
-        k4.metric("Samples Distributed", f"{int(total_samples)} Units")
+        k3.metric("Direct Stockist Coll.", f"₹ {total_coll:,.0f}")
+        k4.metric("Dr Paid to MR (Stockist A/c)", f"₹ {total_dr_mr_coll:,.0f}")
         k5.metric("Sample Cost (PTS)", f"₹ {total_sample_cost:,.0f}")
 
         st.markdown("---")
-        st.subheader("MR Scorecard & Private Weekly Incentive Calculation (CEO Eyes Only)")
+        st.subheader("💵 Stockist Recovery Pressure Ledger (Doctor Payments Collected by MR)")
+        st.caption("Use this verified proof when demanding overdue payments from Stockists.")
+        if all_doc_pay.empty:
+            st.info("No Doctor-to-MR payments logged yet.")
+        else:
+            st.dataframe(all_doc_pay.iloc[::-1], use_container_width=True, hide_index=True)
+            pend_settle = all_doc_pay[all_doc_pay["stockist_settled"] == "Pending Settlement"]
+            if not pend_settle.empty:
+                sp_col1, sp_col2 = st.columns([2, 1])
+                settle_id = sp_col1.selectbox("Mark Entry as Settled / Adjusted with Stockist (Select ID):", pend_settle["id"].tolist())
+                if sp_col2.button("✅ Mark Settled with Stockist", use_container_width=True):
+                    update_tab_cell("doctor_mr_payments", settle_id, {"stockist_settled": "Settled with Stockist"})
+                    st.success("Marked as Settled!")
+                    st.rerun()
 
+        st.markdown("---")
+        st.subheader("MR Scorecard & Private Weekly Incentive Calculation (CEO Eyes Only)")
         if not mrs_df.empty:
             summary_rows = []
             for _, mr_row in mrs_df.iterrows():
@@ -925,6 +1032,7 @@ else:
                 m_dcr = filt_dcr[filt_dcr["mr_name"] == m_name] if not filt_dcr.empty else pd.DataFrame()
                 m_lv = filt_leaves[filt_leaves["mr_name"] == m_name] if not filt_leaves.empty else pd.DataFrame()
                 m_pay = filt_pay[filt_pay["mr_name"] == m_name] if not filt_pay.empty else pd.DataFrame()
+                m_dpay = filt_doc_pay[filt_doc_pay["mr_name"] == m_name] if not filt_doc_pay.empty else pd.DataFrame()
 
                 calls_cnt = len(m_dcr)
                 leaves_cnt = len(m_lv)
@@ -932,10 +1040,12 @@ else:
                 samp_cost_sum = pd.to_numeric(m_dcr["sample_amount"], errors="coerce").sum() if not m_dcr.empty else 0
                 sec_sum = pd.to_numeric(m_pay["secondary_sale"], errors="coerce").sum() if not m_pay.empty else 0
                 coll_sum = pd.to_numeric(m_pay["collection_amount"], errors="coerce").sum() if not m_pay.empty else 0
+                dr_coll_sum = pd.to_numeric(m_dpay["amount_paid"], errors="coerce").sum() if not m_dpay.empty else 0
                 eff_sale = max(pob_sum, sec_sum)
+                tot_recovery = coll_sum + dr_coll_sum
 
                 calc_sale_inc = round(eff_sale * (sale_inc_pct / 100.0), 0)
-                calc_coll_inc = round(coll_sum * (coll_inc_pct / 100.0), 0)
+                calc_coll_inc = round(tot_recovery * (coll_inc_pct / 100.0), 0)
                 total_inc_payout = calc_sale_inc + calc_coll_inc
 
                 summary_rows.append({
@@ -946,7 +1056,8 @@ else:
                     "Sample Cost (₹)": samp_cost_sum,
                     "POB (₹)": pob_sum,
                     "Secondary Sale (₹)": sec_sum,
-                    "Collection (₹)": coll_sum,
+                    "Stockist Coll (₹)": coll_sum,
+                    "Dr->MR Coll (₹)": dr_coll_sum,
                     f"Sale Inc ({sale_inc_pct}%)": calc_sale_inc,
                     f"Coll Bonus ({coll_inc_pct}%)": calc_coll_inc,
                     "Total Incentive (₹)": total_inc_payout
@@ -981,6 +1092,9 @@ else:
                     st.warning(f"Entry ID {del_id} deleted.")
                     st.rerun()
 
+    # --------------------------------------------------------------------------
+    # CEO TAB 2: ROUTE PLANS & LEAVE LOG
+    # --------------------------------------------------------------------------
     with ceo_tabs[1]:
         st.subheader("1. MR Leave & Non-Field Activity Log")
         all_leaves = all_dcr[all_dcr["party_type"] == "Leave / Non-Field"] if not all_dcr.empty else pd.DataFrame()
@@ -996,35 +1110,64 @@ else:
         else:
             st.dataframe(all_routes.iloc[::-1], use_container_width=True, hide_index=True)
 
+    # --------------------------------------------------------------------------
+    # CEO TAB 3: DOCTOR YEARLY TARGET LEDGER, MULTI-DOCTOR MEDICAL BREAKDOWN & WHATSAPP
+    # --------------------------------------------------------------------------
     with ceo_tabs[2]:
-        st.subheader("Doctor Yearly Target Ledger & Automated WhatsApp Statement")
+        st.subheader("1) Doctor-Wise Yearly Target Ledger (Live Monthly & Annual Progress)")
         if all_targets.empty:
             st.info("No Doctor Yearly Targets registered yet. Add them in Tab 6 (Master Setup).")
         else:
+            sel_month_date = st.date_input("Select Month to Inspect Monthly Ledger:", value=date.today())
+            curr_month_prefix = sel_month_date.strftime("%Y-%m")
+
             ledger_rows = []
-            curr_month_prefix = date.today().strftime("%Y-%m")
             for _, t_row in all_targets.iterrows():
                 d_name = t_row["doctor_name"]
                 y_target = float(t_row["yearly_target_amount"] or 0)
 
                 doc_verified_bills = all_bills[(all_bills["doctor_name"] == d_name) & (all_bills["verification_status"] == "Verified")] if not all_bills.empty else pd.DataFrame()
+                doc_month_bills = doc_verified_bills[doc_verified_bills["bill_date"].astype(str).str.startswith(curr_month_prefix)] if not doc_verified_bills.empty else pd.DataFrame()
                 doc_pending_bills = all_bills[(all_bills["doctor_name"] == d_name) & (all_bills["verification_status"] == "Pending")] if not all_bills.empty else pd.DataFrame()
 
+                month_sum = pd.to_numeric(doc_month_bills["uvp_bill_amount"], errors="coerce").sum() if not doc_month_bills.empty else 0.0
                 verified_sum = pd.to_numeric(doc_verified_bills["uvp_bill_amount"], errors="coerce").sum() if not doc_verified_bills.empty else 0.0
                 pending_sum = pd.to_numeric(doc_pending_bills["uvp_bill_amount"], errors="coerce").sum() if not doc_pending_bills.empty else 0.0
                 balance_amt = max(0.0, y_target - verified_sum)
                 pct_done = round((verified_sum / y_target) * 100, 1) if y_target > 0 else 0.0
 
                 ledger_rows.append({
-                    "Doctor Name": d_name, "Town": t_row["town"], "Assigned MR": t_row["assigned_mr"],
-                    "Yearly Target (₹)": y_target, "Verified POB (₹)": verified_sum,
-                    "Pending Audit (₹)": pending_sum, "Balance Target (₹)": balance_amt,
-                    "Completion %": f"{pct_done}%", "Promised Article": t_row["promised_article"]
+                    "Doctor Name": d_name,
+                    "Linked Medical Store": t_row.get("linked_medical", ""),
+                    "Town": t_row["town"],
+                    "Assigned MR": t_row["assigned_mr"],
+                    "Yearly Target (₹)": y_target,
+                    f"{sel_month_date.strftime('%b-%Y')} Billing (₹)": month_sum,
+                    "Total Verified (₹)": verified_sum,
+                    "Pending Audit (₹)": pending_sum,
+                    "Balance Target (₹)": balance_amt,
+                    "Completion %": f"{pct_done}%",
+                    "Promised Scheme": t_row["promised_article"]
                 })
             st.dataframe(pd.DataFrame(ledger_rows), use_container_width=True, hide_index=True)
 
             st.markdown("---")
-            st.subheader("📲 Generate & Send Monthly WhatsApp Statement to Doctor")
+            st.subheader("2) 🏥 Medical Store-Wise Multi-Doctor Account Breakdown")
+            st.caption("See total business routed through each Medical Store and the exact split across multiple Target Doctors inside that store.")
+            if not all_bills.empty:
+                ver_bills_all = all_bills[all_bills["verification_status"] == "Verified"].copy()
+                if not ver_bills_all.empty:
+                    ver_bills_all["amt_num"] = pd.to_numeric(ver_bills_all["uvp_bill_amount"], errors="coerce").fillna(0)
+                    med_doc_summary = ver_bills_all.groupby(["chemist_name", "doctor_name", "stockist_name"], as_index=False).agg(
+                        Total_Bills=("id", "count"),
+                        Verified_Business_INR=("amt_num", "sum")
+                    ).sort_values(by=["chemist_name", "Verified_Business_INR"], ascending=[True, False])
+                    st.dataframe(med_doc_summary, use_container_width=True, hide_index=True)
+                else:
+                    st.info("No verified bills yet to display Medical Store breakdown.")
+
+            st.markdown("---")
+            st.subheader("3) 📲 Generate & Send Monthly WhatsApp Ledger to Doctor")
             sel_doc_msg = st.selectbox("Select Doctor to Generate Statement:", all_targets["doctor_name"].tolist())
             d_info = all_targets[all_targets["doctor_name"] == sel_doc_msg].iloc[0]
 
@@ -1041,13 +1184,13 @@ else:
 
             wa_message = (
                 f"Dear *{sel_doc_msg}*,\n\n"
-                f"Greetings from *Universe Veterinary Pharma*! Here is your Yearly POB Target status up to *{date.today().strftime('%B %Y')}*:\n\n"
+                f"Greetings from *Universe Veterinary Pharma*! Here is your Monthly Ledger & Yearly Target Statement for *{sel_month_date.strftime('%B %Y')}*:\n\n"
                 f"• *Annual Target:* ₹ {y_tgt_val:,.0f}\n"
-                f"• *This Month Verified Billing:* ₹ {month_billing_amt:,.0f} (Inv: {bill_nos_str})\n"
+                f"• *{sel_month_date.strftime('%B')} Verified Billing:* ₹ {month_billing_amt:,.0f} (Inv: {bill_nos_str})\n"
                 f"• *Total Achieved Till Date:* ₹ {total_ver_amt:,.0f} ({comp_pct}%)\n"
                 f"• *Balance Target Remaining:* ₹ {bal_tgt_val:,.0f}\n"
                 f"• *Committed Scheme/Article:* {d_info['promised_article']}\n\n"
-                f"Thank you for your continued support and trust!\n"
+                f"Thank you for your continued trust and partnership!\n"
                 f"*Universe Veterinary Pharma*"
             )
             st.markdown(f'<div class="whatsapp-box">{wa_message}</div>', unsafe_allow_html=True)
@@ -1058,12 +1201,15 @@ else:
             wa_url = f"https://wa.me/{clean_phone}?text={urllib.parse.quote(wa_message)}"
             st.markdown(f"[📲 Click Here to Open WhatsApp & Send Directly to {sel_doc_msg}]({wa_url})")
 
+    # --------------------------------------------------------------------------
+    # CEO TAB 4: YEARLY TARGET BILL VERIFICATION
+    # --------------------------------------------------------------------------
     with ceo_tabs[3]:
-        st.subheader("Stockist POB Bill Verification Queue")
+        st.subheader("Yearly Target Stockist Bill Verification Queue")
         if all_bills.empty:
-            st.info("No Stockist POB bills uploaded yet.")
+            st.info("No Yearly Target bills uploaded yet.")
         else:
-            st.dataframe(all_bills[["id", "upload_date", "mr_name", "doctor_name", "stockist_name", "chemist_name", "bill_no", "bill_date", "uvp_bill_amount", "verification_status"]], use_container_width=True, hide_index=True)
+            st.dataframe(all_bills[["id", "upload_date", "mr_name", "doctor_name", "chemist_name", "stockist_name", "bill_no", "bill_date", "uvp_bill_amount", "verification_status"]], use_container_width=True, hide_index=True)
 
             pending_bills = all_bills[all_bills["verification_status"] == "Pending"]
             if not pending_bills.empty:
@@ -1074,14 +1220,14 @@ else:
                 col_b1, col_b2 = st.columns([1, 1])
                 with col_b1:
                     st.write(f"**Doctor:** {b_record['doctor_name']}")
-                    st.write(f"**Stockist:** {b_record['stockist_name']} | **Chemist:** {b_record['chemist_name']}")
+                    st.write(f"**Medical Store:** {b_record['chemist_name']} | **Stockist:** {b_record['stockist_name']}")
                     st.write(f"**Invoice No:** {b_record['bill_no']} | **Date:** {b_record['bill_date']}")
                     st.write(f"**Claimed UVP Amount:** ₹ {float(b_record['uvp_bill_amount']):,.2f}")
 
                     btn_v1, btn_v2 = st.columns(2)
                     if btn_v1.button("Verify & Credit Doctor Target", use_container_width=True):
                         update_tab_cell("pob_bills", sel_bill_id, {"verification_status": "Verified"})
-                        st.success("Bill Verified!")
+                        st.success("Bill Verified & Credited to Doctor's Yearly Ledger!")
                         st.rerun()
                     if btn_v2.button("Reject Bill", use_container_width=True):
                         update_tab_cell("pob_bills", sel_bill_id, {"verification_status": "Rejected"})
@@ -1094,38 +1240,58 @@ else:
                         if f_path.lower().endswith((".jpg", ".jpeg", ".png")):
                             st.image(f_path, caption=f"Invoice {b_record['bill_no']}", use_container_width=True)
                     else:
-                        st.info("Invoice image stored locally on upload device.")
+                        st.info("Invoice image stored locally on upload session.")
 
+    # --------------------------------------------------------------------------
+    # CEO TAB 5: EXTRA SCHEMES APPROVAL + BILL PHOTO VIEWER & 8% SAMPLES
+    # --------------------------------------------------------------------------
     with ceo_tabs[4]:
-        st.subheader("1. Special Product Settings & Margin Guard (CEO Approval & Phase-Wise Release)")
+        st.subheader("1. Extra Scheme / Special Product Settings (CEO Approval & Bill Proof Audit)")
         if not all_deals.empty:
             deals_view = all_deals.copy()
             c_qty = pd.to_numeric(deals_view["committed_qty"], errors="coerce").fillna(0)
             f_qty = pd.to_numeric(deals_view["additional_free_qty"], errors="coerce").fillna(0)
             pct_series = ((f_qty / c_qty.replace(0, 1)) * 100).round(1)
             deals_view["Free Scheme %"] = pct_series.apply(lambda x: f"{x}% (⚠️ High Risk)" if x > 15 else f"{x}% (✅ Safe)")
-            st.dataframe(deals_view, use_container_width=True, hide_index=True)
+            st.dataframe(deals_view[["id", "deal_date", "mr_name", "doctor_or_chemist", "town", "product_name", "committed_qty", "additional_free_qty", "Free Scheme %", "status", "bill_no"]], use_container_width=True, hide_index=True)
 
-            deal_id = st.selectbox("Select Deal ID to Approve / Update:", all_deals["id"].tolist())
+            deal_id = st.selectbox("Select Deal ID to Approve / Inspect Bill Proof:", all_deals["id"].tolist())
             d_row = all_deals[all_deals["id"] == deal_id].iloc[0]
 
-            u1, u2, u3, u4 = st.columns(4)
-            new_free_approved = u1.number_input("Approved Free Qty (You can reduce):", min_value=0, value=int(d_row["additional_free_qty"] or 0))
-            new_lifted = u2.number_input("Total Qty Lifted So Far:", min_value=0, value=int(d_row["lifted_qty"] or 0))
-            new_released = u3.number_input("Phase-Wise Free Qty Released:", min_value=0, value=int(d_row["released_free_qty"] or 0))
-            status_opts = ["Approved / Active", "Pending CEO Approval", "Completed", "Rejected"]
-            curr_st = d_row["status"] if d_row["status"] in status_opts else "Pending CEO Approval"
-            new_status = u4.selectbox("Deal Status:", status_opts, index=status_opts.index(curr_st))
+            d_col1, d_col2 = st.columns([1.3, 1])
+            with d_col1:
+                u1, u2 = st.columns(2)
+                new_free_approved = u1.number_input("Approved Free Qty (You can reduce):", min_value=0, value=int(d_row["additional_free_qty"] or 0))
+                status_opts = ["Approved / Active", "Pending CEO Approval", "Completed", "Rejected"]
+                curr_st = d_row["status"] if d_row["status"] in status_opts else "Pending CEO Approval"
+                new_status = u2.selectbox("Deal Status:", status_opts, index=status_opts.index(curr_st))
 
-            if st.button("Save Deal Approval & Progress", use_container_width=True):
-                update_tab_cell("special_deals", deal_id, {
-                    "additional_free_qty": new_free_approved,
-                    "lifted_qty": new_lifted,
-                    "released_free_qty": new_released,
-                    "status": new_status
-                })
-                st.success("Special deal updated!")
-                st.rerun()
+                u3, u4 = st.columns(2)
+                new_lifted = u3.number_input("Total Qty Lifted So Far:", min_value=0, value=int(d_row["lifted_qty"] or 0))
+                new_released = u4.number_input("Phase-Wise Free Qty Released:", min_value=0, value=int(d_row["released_free_qty"] or 0))
+
+                if st.button("Save Deal Approval & Progress", use_container_width=True):
+                    update_tab_cell("special_deals", deal_id, {
+                        "additional_free_qty": new_free_approved,
+                        "lifted_qty": new_lifted,
+                        "released_free_qty": new_released,
+                        "status": new_status
+                    })
+                    st.success("Special deal updated! MR will immediately see the updated approval status.")
+                    st.rerun()
+
+            with d_col2:
+                st.markdown("**📸 Attached Bill Photo Proof:**")
+                sb_no = str(d_row.get("bill_no", "")).strip()
+                sb_path = str(d_row.get("bill_file_path", "")).strip()
+                if sb_no:
+                    st.write(f"**Invoice No:** {sb_no}")
+                    if sb_path and os.path.exists(sb_path) and sb_path.lower().endswith((".jpg", ".jpeg", ".png")):
+                        st.image(sb_path, caption=f"Scheme Proof Bill: {sb_no}", use_container_width=True)
+                    else:
+                        st.info("Bill number recorded; photo stored in upload session.")
+                else:
+                    st.warning("No Bill Photo uploaded yet by MR for this scheme.")
         else:
             st.info("No Special Scheme Proposals submitted yet.")
 
@@ -1144,6 +1310,9 @@ else:
                     update_tab_cell("sample_requisitions", req_id, {"status": "Rejected"})
                     st.rerun()
 
+    # --------------------------------------------------------------------------
+    # CEO TAB 6: MASTER SETUP & EXCEL MIS BACKUP
+    # --------------------------------------------------------------------------
     with ceo_tabs[5]:
         st.subheader("Master Setup (Saved Directly in Cloud Database: UVP_CRM_Database)")
 
@@ -1212,6 +1381,7 @@ else:
             with st.form("add_ytarget_form", clear_on_submit=True):
                 yt_doc = st.text_input("Doctor Name")
                 yt_mob = st.text_input("WhatsApp Number (with 91, e.g. 919876543210)")
+                yt_med = st.text_input("Primary Linked Medical Store (Optional)", placeholder="e.g., Jay Bajrang Medical")
                 yt_town = st.text_input("Town / District")
                 yt_mr = st.selectbox("Assigned MR", mrs_df["name"].tolist() if not mrs_df.empty else ["Unassigned"], key="yt_mr")
                 yt_amt = st.number_input("Annual POB Target (₹)", min_value=10000, value=150000, step=10000)
@@ -1219,7 +1389,7 @@ else:
                 if st.form_submit_button("Activate Yearly Target") and yt_doc:
                     append_tab_row("doctor_yearly_targets", {
                         "doctor_name": yt_doc.strip(), "doctor_mobile": yt_mob.strip(), "town": yt_town.strip(),
-                        "assigned_mr": yt_mr, "start_date": str(date.today()),
+                        "assigned_mr": yt_mr, "linked_medical": yt_med.strip(), "start_date": str(date.today()),
                         "end_date": str(date.today() + timedelta(days=365)), "yearly_target_amount": yt_amt,
                         "promised_article": yt_art.strip(), "status": "Active"
                     })
@@ -1241,10 +1411,11 @@ else:
             with pd.ExcelWriter(output, engine="openpyxl") as writer:
                 all_dcr.to_excel(writer, sheet_name="Daily_Call_Reports", index=False)
                 all_routes.to_excel(writer, sheet_name="Weekly_Route_Plans", index=False)
+                all_doc_pay.to_excel(writer, sheet_name="Dr_Payments_to_MR", index=False)
                 all_pay.to_excel(writer, sheet_name="Stockist_Payments", index=False)
-                all_bills.to_excel(writer, sheet_name="Verified_POB_Bills", index=False)
+                all_bills.to_excel(writer, sheet_name="Yearly_Target_Bills", index=False)
                 all_targets.to_excel(writer, sheet_name="Doctor_Yearly_Targets", index=False)
-                all_deals.to_excel(writer, sheet_name="Special_Deals_Setting", index=False)
+                all_deals.to_excel(writer, sheet_name="Extra_Schemes_Setting", index=False)
                 all_reqs.to_excel(writer, sheet_name="Sample_Requisitions_8Pct", index=False)
                 stockists_df.to_excel(writer, sheet_name="Stockist_Master", index=False)
                 parties_df.to_excel(writer, sheet_name="Doctor_Chemist_Master", index=False)
