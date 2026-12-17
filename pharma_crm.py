@@ -72,7 +72,7 @@ UPLOAD_DIR = "uploaded_bills"
 os.makedirs(UPLOAD_DIR, exist_ok=True)
 
 CEO_PASSWORD = "uvp5490"
-CEO_WHATSAPP_NO = "919723117595"  # <-- અહીં તમારો WhatsApp નંબર (91 સાથે) નાખી શકો છો
+CEO_WHATSAPP_NO = "919723117595"
 SAMPLE_LIMIT_PCT = 0.08  # 8% of Monthly Sale
 CLOSING_START_DAY = 25   # Sample Requisition opens from 25th to Month-End
 
@@ -354,7 +354,7 @@ if role == "MR Field Portal":
     st_options = mr_stockists["firm_name"].tolist() if not mr_stockists.empty else (stockists_df["firm_name"].tolist() if not stockists_df.empty else [])
 
     # --------------------------------------------------------------------------
-    # TAB 1: DAILY CALL ENTRY (ROUTE-ONLY FILTER + SHOPPING CART, NO GPS)
+    # TAB 1: DAILY CALL ENTRY (1. DOCTOR FIRST -> 2. SAMPLE -> 3. ORDER -> 4. SAVE)
     # --------------------------------------------------------------------------
     with tab1:
         st.subheader("Fast Daily Call Entry (No GPS • Auto Route Filter • Cart Order)")
@@ -407,9 +407,33 @@ if role == "MR Field Portal":
         else:
             filtered_parties = mr_parties.copy()
 
-        # STEP A: SHOPPING CART FOR FREE SAMPLES (OUTSIDE FORM SO +ADD WORKS INSTANTLY)
+        # STEP 1: DOCTOR / CUSTOMER SELECTION (FIRST!)
         st.markdown("---")
-        st.markdown("#### 1) 🎁 Free Samples Given (`+ Add` one by one)")
+        st.markdown("#### 1) 👨‍⚕️ Doctor / Medical Store Selection")
+        party_mode = st.radio("Customer Selection:", ["Select from Route List", "Add New Doctor / Medical Store"], horizontal=True, key="dcr_pmode")
+
+        if party_mode == "Select from Route List" and not filtered_parties.empty:
+            c1, c2, c3 = st.columns(3)
+            display_labels = [f"{r['name']} — {r['town']}" for _, r in filtered_parties.iterrows()]
+            label_to_idx = {lbl: idx for lbl, idx in zip(display_labels, filtered_parties.index)}
+            chosen_lbl = c1.selectbox("Doctor / Medical Name *", display_labels, key="dcr_p_sel")
+            p_row = filtered_parties.loc[label_to_idx[chosen_lbl]]
+            p_name = p_row["name"]
+            p_type = c2.text_input("Type", value=p_row["party_type"], disabled=True, key="dcr_pt_dis")
+            p_town = c3.text_input("Village / Taluka", value=p_row["town"], disabled=True, key="dcr_tw_dis")
+            p_mob_new = ""
+        else:
+            if party_mode == "Select from Route List" and filtered_parties.empty:
+                st.warning("No doctors found in this route yet. Add a new doctor below — it will auto-save to this route!")
+            c1, c2, c3, c4_m = st.columns([2, 1.2, 1.5, 1.3])
+            p_name = c1.text_input("New Doctor / Medical Name *", key="dcr_new_name")
+            p_type = c2.selectbox("Type *", ["Vet Doctor", "Paravet", "Medical Store"], key="dcr_new_type")
+            default_town_val = "" if selected_route_filter == "-- Show All Towns --" else selected_route_filter
+            p_town = c3.text_input("Village / Taluka (Route) *", value=default_town_val, placeholder="e.g., Dhrangadhra", key="dcr_new_town")
+            p_mob_new = c4_m.text_input("Mobile No. (Optional)", max_chars=10, key="dcr_new_mob")
+
+        # STEP 2: SHOPPING CART FOR FREE SAMPLES
+        st.markdown("#### 2) 🎁 Free Samples Given (`+ Add` one by one)")
         sc1, sc2, sc3 = st.columns([3, 1, 1.2])
         s_prod_pick = sc1.selectbox("Sample Product", ["Select Product..."] + prod_list, key="cart_s_prod")
         s_qty_pick = sc2.number_input("Sample Qty", min_value=1, max_value=100, value=1, key="cart_s_qty")
@@ -433,8 +457,8 @@ if role == "MR Field Portal":
                 st.session_state.sample_cart = []
                 st.rerun()
 
-        # STEP B: SHOPPING CART FOR ORDER / POB (OUTSIDE FORM SO +ADD WORKS INSTANTLY)
-        st.markdown("#### 2) 🛒 Order Booking / POB (`+ Add` as many products as needed)")
+        # STEP 3: SHOPPING CART FOR ORDER / POB
+        st.markdown("#### 3) 🛒 Order Booking / POB (`+ Add` as many products as needed)")
         oc1, oc2, oc3 = st.columns([3, 1, 1.2])
         o_prod_pick = oc1.selectbox("Order Product", ["Select Product..."] + prod_list, key="cart_o_prod")
         o_qty_pick = oc2.number_input("Order Qty (Nos)", min_value=1, max_value=1000, value=1, key="cart_o_qty")
@@ -458,36 +482,13 @@ if role == "MR Field Portal":
                 st.session_state.pob_cart = []
                 st.rerun()
 
-        # STEP C: CUSTOMER & FINAL SUBMIT
+        # STEP 4: FINAL DETAILS & SAVE
         st.markdown("---")
-        party_mode = st.radio("Customer Selection:", ["Select from Route List", "Add New Doctor / Medical Store"], horizontal=True)
-
         with st.form("dcr_form", clear_on_submit=True):
-            if party_mode == "Select from Route List" and not filtered_parties.empty:
-                c1, c2, c3 = st.columns(3)
-                display_labels = [f"{r['name']} — {r['town']}" for _, r in filtered_parties.iterrows()]
-                label_to_idx = {lbl: idx for lbl, idx in zip(display_labels, filtered_parties.index)}
-                chosen_lbl = c1.selectbox("Doctor / Medical Name *", display_labels)
-                p_row = filtered_parties.loc[label_to_idx[chosen_lbl]]
-                p_name = p_row["name"]
-                p_type = c2.text_input("Type", value=p_row["party_type"], disabled=True)
-                p_town = c3.text_input("Village / Taluka", value=p_row["town"], disabled=True)
-                p_mob_new = ""
-            else:
-                if party_mode == "Select from Route List" and filtered_parties.empty:
-                    st.warning("No doctors found in this route yet. Add a new doctor below — it will auto-save to this route!")
-                c1, c2, c3, c4_m = st.columns([2, 1.2, 1.5, 1.3])
-                p_name = c1.text_input("New Doctor / Medical Name *")
-                p_type = c2.selectbox("Type *", ["Vet Doctor", "Paravet", "Medical Store"])
-                default_town_val = "" if selected_route_filter == "-- Show All Towns --" else selected_route_filter
-                p_town = c3.text_input("Village / Taluka (Route) *", value=default_town_val, placeholder="e.g., Dhrangadhra")
-                p_mob_new = c4_m.text_input("Mobile No. (Optional)", max_chars=10)
-
             d1, d2, d3 = st.columns([2, 1.2, 1.2])
             detailed_prods = d1.multiselect("Products Detailed *", prod_list)
             pob_stockist = d2.selectbox("Supply Via Stockist", ["None"] + st_options)
             next_fup = d3.date_input("Next Follow-Up Date *", value=date.today() + timedelta(days=7))
-
             remarks = st.text_input("Short Visit Remarks (Optional)", placeholder="e.g., Doctor positive / Stock available")
 
             if st.form_submit_button("✅ Save Daily Call Report", use_container_width=True):
