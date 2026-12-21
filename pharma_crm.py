@@ -1153,7 +1153,7 @@ else:
                     st.rerun()
 
     # --------------------------------------------------------------------------
-    # CEO TAB 6: MASTER SETUP & EXCEL BACKUP
+    # CEO TAB 6: MASTER SETUP, EXCEL BACKUP & CEO-ONLY TESTING DATA RESET
     # --------------------------------------------------------------------------
     with ceo_tabs[5]:
         st.subheader("Master Setup")
@@ -1239,3 +1239,19 @@ else:
             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             use_container_width=True
         )
+
+        st.markdown("---")
+        st.subheader("🧹 Clear Testing Data (Only CEO Password Protected)")
+        st.warning("Dhyan rakho: Niche na button dabavta j Google Sheet mathi data kayam mate delete thai jashe!")
+        confirm_rst = st.checkbox("હા, હું ખાતરી કરું છું કે મારે Testing Data ડિલીટ કરવો છે.")
+        c_rst1, c_rst2 = st.columns(2)
+        with c_rst1:
+            if st.button("🧹 Clear Only Testing Calls/Orders (Keep MR, Products & Stockists)", use_container_width=True, disabled=not confirm_rst):
+                clear_transactions_keep_masters()
+                st.success("Badho testing data saaf thai gayo che! Tamara MR, Products ane Stockists safe che.")
+                st.rerun()
+        with c_rst2:
+            if st.button("🚨 FULL RESET: Delete Everything (All Tabs)", use_container_width=True, disabled=not confirm_rst):
+                clear_all_cloud_tabs()
+                st.success("Aakhu database navu (blank) thai gayu che!")
+                st.rerun()
