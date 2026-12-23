@@ -905,7 +905,7 @@ else:
         "3. Doctor Targets, Medicals & WhatsApp",
         "4. Yearly Target Bill Verification",
         "5. Extra Scheme Margin Guard & Samples",
-        "6. Master Setup & Excel MIS"
+        "6. Master Setup, Universal Editor & Backup"
     ])
 
     all_dcr = read_tab("dcr_logs")
@@ -1153,10 +1153,10 @@ else:
                     st.rerun()
 
     # --------------------------------------------------------------------------
-    # CEO TAB 6: MASTER SETUP, EXCEL BACKUP & CEO-ONLY TESTING DATA RESET
+    # CEO TAB 6: MASTER SETUP, UNIVERSAL EDITOR (ALL 12 TABS), BACKUP & RESET
     # --------------------------------------------------------------------------
     with ceo_tabs[5]:
-        st.subheader("Master Setup")
+        st.subheader("Master Setup (Add New)")
         m1, m2, m3 = st.columns(3)
         with m1:
             with st.form("add_mr_form", clear_on_submit=True):
@@ -1219,6 +1219,64 @@ else:
                         "end_date": str(date.today() + timedelta(days=365)), "yearly_target_amount": yt_amt,
                         "promised_article": yt_art.strip(), "status": "Active"
                     })
+                    st.rerun()
+
+        # UNIVERSAL OLD vs. NEW EDITOR (ALL 12 TABS)
+        st.markdown("---")
+        st.subheader("✏️ Universal Editor — Edit / Delete ANY Data in ANY Tab (Old vs. New)")
+        st.caption("Fakt Doctor ke Product j nahi — tamari Google Sheet na koi pan tab (MR, Products, Doctors, Stockists, Targets, Calls, Bills, Schemes, Payments) no koi pan record ahiya Junu vs. Navu joi ne badli ke delete kari shako cho.")
+
+        tab_list_all = list(SCHEMA.keys())
+        sel_edit_tab = st.selectbox("1) Select Sheet / Table to Edit:", tab_list_all, key="univ_edit_tab")
+        edit_df = read_tab(sel_edit_tab)
+
+        if edit_df.empty:
+            st.info(f"'{sel_edit_tab}' ma haju koi data nathi.")
+        else:
+            row_labels = []
+            row_ids = []
+            for _, r in edit_df.iterrows():
+                rid = str(r.get("id", "")).strip()
+                preview_vals = [str(r.get(c, "")) for c in SCHEMA[sel_edit_tab][1:4] if str(r.get(c, "")).strip()]
+                lbl = f"ID #{rid} — " + " | ".join(preview_vals[:3])
+                row_labels.append(lbl)
+                row_ids.append(rid)
+
+            sel_row_lbl = st.selectbox("2) Select Record (Row) to Edit / Delete:", row_labels, key="univ_edit_row")
+            sel_row_id = row_ids[row_labels.index(sel_row_lbl)]
+            target_row = edit_df[edit_df["id"].astype(str).str.strip() == sel_row_id].iloc[0]
+
+            with st.form("universal_old_new_form"):
+                h1, h2 = st.columns(2)
+                h1.markdown("### 🔴 Junu (Current Data)")
+                h2.markdown("### 🟢 Navu (New Data)")
+
+                updates_payload = {}
+                for col_name in SCHEMA[sel_edit_tab]:
+                    if col_name == "id":
+                        continue
+                    old_val = str(target_row.get(col_name, ""))
+                    c_old, c_new = st.columns(2)
+                    c_old.text_input(f"Old {col_name}", value=old_val, disabled=True, key=f"u_old_{sel_edit_tab}_{sel_row_id}_{col_name}")
+                    new_val = c_new.text_input(f"New {col_name}", value=old_val, key=f"u_new_{sel_edit_tab}_{sel_row_id}_{col_name}")
+                    if new_val != old_val:
+                        updates_payload[col_name] = new_val
+
+                b_col1, b_col2 = st.columns([3, 1])
+                save_clicked = b_col1.form_submit_button("💾 Save All New Changes", use_container_width=True)
+                del_clicked = b_col2.form_submit_button("🗑️ Delete This Row", use_container_width=True)
+
+                if save_clicked:
+                    if not updates_payload:
+                        st.info("Tame koi pan value badli nathi.")
+                    else:
+                        update_tab_cell(sel_edit_tab, sel_row_id, updates_payload)
+                        st.success(f"ID #{sel_row_id} in **{sel_edit_tab}** successfully updated!")
+                        st.rerun()
+
+                if del_clicked:
+                    delete_tab_row_by_id(sel_edit_tab, sel_row_id)
+                    st.warning(f"ID #{sel_row_id} deleted from **{sel_edit_tab}**.")
                     st.rerun()
 
         st.markdown("---")
