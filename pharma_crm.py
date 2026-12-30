@@ -1,8 +1,7 @@
 import io
 import time
 import uuid
-import json
-from datetime import datetime, date, timedelta
+from datetime import datetime, date
 
 import gspread
 import pandas as pd
@@ -52,7 +51,6 @@ SCHEMA = {
     "settings": ["key", "value"],
 }
 
-# Minimal clean styling
 st.markdown("""
 <style>
 .route-banner {
@@ -63,12 +61,6 @@ st.markdown("""
     border-radius: 8px;
     font-weight: 600;
     text-align: center;
-}
-.metric-card {
-    background: #f8f9fa;
-    border: 1px solid #e9ecef;
-    border-radius: 10px;
-    padding: 12px 16px;
 }
 </style>
 """, unsafe_allow_html=True)
@@ -93,6 +85,13 @@ def now_str():
     return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
 
+def safe_float(val, default=0.0):
+    try:
+        return float(str(val).strip())
+    except Exception:
+        return default
+
+
 # ==============================================================================
 # GOOGLE SHEETS CONNECTION
 # ==============================================================================
@@ -114,7 +113,6 @@ def get_spreadsheet():
 
 
 def init_cloud_tabs_once():
-    """Ensures all 13 tabs and headers exist (including reports_to in mrs)."""
     sh = get_spreadsheet()
     existing_titles = {ws.title: ws for ws in sh.worksheets()}
     for tab, headers in SCHEMA.items():
@@ -127,11 +125,9 @@ def init_cloud_tabs_once():
             if not first_row:
                 ws.append_row(headers, value_input_option="USER_ENTERED")
             else:
-                # Auto-add any missing new column header (e.g. reports_to)
                 missing_cols = [h for h in headers if h not in first_row]
                 if missing_cols:
-                    updated_row = first_row + missing_cols
-                    ws.update("A1", [updated_row])
+                    ws.update("A1", [first_row + missing_cols])
 
 
 @st.cache_data(ttl=60, show_spinner=False)
@@ -179,7 +175,7 @@ def clear_cache():
 def append_row_to_tab(tab_name, row_dict):
     sh = get_spreadsheet()
     ws = sh.worksheet(tab_name)
-    headers = SCHEMA[tab_name]
+    headers = ws.row_values(1) or SCHEMA[tab_name]
     row = [str(row_dict.get(h, "")) for h in headers]
     ws.append_row(row, value_input_option="USER_ENTERED")
     clear_cache()
@@ -253,7 +249,6 @@ dcr_calls_df = db["dcr_calls"]
 orders_df = db["orders"]
 samples_df = db["samples"]
 stockist_orders_df = db["stockist_orders"]
-followups_df = db["followups"]
 
 
 # ==============================================================================
@@ -403,7 +398,7 @@ if role_mode == "MR Field Portal":
                     o_prod = st.selectbox("Product (Order):", prod_list, key="o_prod")
                     o_qty = st.number_input("Qty:", min_value=1, value=1, step=1, key="o_qty")
                     p_match = products_df[products_df["name"] == o_prod]
-                    def_rate = float(p_match.iloc[0]["pts"]) if (not p_match.empty and str(p_match.iloc[0]["pts"]).replace(".", "", 1).isdigit()) else 0.0
+                    def_rate = safe_float(p_match.iloc[0]["pts"]) if not p_match.empty else 0.0
                     o_rate = st.number_input("Rate (₹):", min_value=0.0, value=def_rate, key="o_rate")
                     if st.button("➕ Add Order Item"):
                         st.session_state["call_cart_orders"].append({
@@ -538,6 +533,20 @@ if role_mode == "MR Field Portal":
                     st.success(f"**{p_name}** ({final_town}) add thai gayo che!")
                     st.rerun()
 
+        if not mr_parties.empty:
+            st.divider()
+            st.subheader("Update Existing Doctor Mobile / Notes")
+            p_map = {f"{r['name']} ({r['town']})": r for _, r in mr_parties.iterrows()}
+            sel_up = st.selectbox("Doctor pasand karo:", list(p_map.keys()), key="up_party_sel")
+            up_rec = p_map[sel_up]
+            with st.form("update_party_contact_form"):
+                new_mob = st.text_input("Mobile Number:", value=str(up_rec.get("mobile", "")))
+                new_note = st.text_input("Notes:", value=str(up_rec.get("notes", "")))
+                if st.form_submit_button("Update Contact"):
+                    update_tab_cell("parties", up_rec["id"], {"mobile": new_mob.strip(), "notes": new_note.strip()})
+                    st.success("Contact detail update thai gai che!")
+                    st.rerun()
+
     # --------------------------------------------------------------------------
     # TAB 4: STOCKIST PRIMARY ORDER
     # --------------------------------------------------------------------------
@@ -645,35 +654,131 @@ else:
             st.info("Haju koi route plan nathi.")
 
     with atab4:
-        st.subheader("Master Setup, Universal Editor (Edit Mode Only) & Backup")
-        excel_data = export_excel_backup(db)
-        st.download_button(
-            label="📥 Download Full Excel Backup (.xlsx)",
-            data=excel_data,
-            file_name=f"UVP_CRM_Backup_{today_str()}.xlsx",
-            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        )
+        st.subheader("Master Setup (MR, Product, Stockist), Universal Editor & Backup")
+        m_tab1, m_tab2, m_tab3, m_tab4, m_tab5 = st.tabs([
+            "👨‍💼 Add / Edit MR",
+            "📦 Add / Edit Product",
+            "🏪 Add / Edit Stockist",
+            "✏️ Universal Editor",
+            "📥 Excel Backup"
+        ])
 
-        st.divider()
-        st.markdown("### ✏️ Universal Editor (Safe Edit Mode — Kai Delete Nathi Thatu)")
-        edit_tab = st.selectbox("1) Select Sheet:", list(SCHEMA.keys()))
-        edf = db[edit_tab]
-        if edf.empty or "id" not in edf.columns:
-            st.info("Aa sheet ma haju koi record nathi.")
-        else:
-            label_col = "name" if "name" in edf.columns else ("party_name" if "party_name" in edf.columns else edf.columns[0])
-            rec_map = {f"{r['id']} — {r[label_col]}": r for _, r in edf.iterrows()}
-            sel_rec_key = st.selectbox("2) Select Record:", list(rec_map.keys()))
-            rec_obj = rec_map[sel_rec_key]
+        # --- 1. ADD / EDIT MR (with reports_to for Tharad -> Dhanera) ---
+        with m_tab1:
+            st.markdown("#### Navo MR Add Karo")
+            all_mr_names = sorted(mrs_df["name"].dropna().astype(str).unique().tolist()) if not mrs_df.empty else []
+            with st.form("add_mr_form"):
+                c1, c2 = st.columns(2)
+                with c1:
+                    nm_name = st.text_input("MR Name *:")
+                    nm_pin = st.text_input("4-Digit PIN *:", max_chars=4)
+                    nm_hq = st.text_input("HQ / District:")
+                with c2:
+                    nm_role = st.selectbox("Role:", ["MR", "Senior MR", "ASM"])
+                    nm_rep = st.selectbox("Reports To (Senior MR - Optional):", [""] + all_mr_names)
+                    nm_act = st.selectbox("Active:", ["Yes", "No"])
+                if st.form_submit_button("➕ Add MR", type="primary"):
+                    if not nm_name.strip() or len(nm_pin.strip()) != 4:
+                        st.warning("MR nu naam ane 4-digit PIN farjiyat che.")
+                    else:
+                        append_row_to_tab("mrs", {
+                            "id": gen_id("MR"), "name": nm_name.strip(), "pin": nm_pin.strip(),
+                            "hq": nm_hq.strip(), "role": nm_role, "reports_to": nm_rep, "active": nm_act
+                        })
+                        st.success(f"MR **{nm_name}** add thai gayo!")
+                        st.rerun()
 
-            with st.form("universal_edit_form"):
-                updates = {}
-                for col in SCHEMA[edit_tab]:
-                    if col == "id":
-                        continue
-                    old_v = str(rec_obj.get(col, ""))
-                    updates[col] = st.text_input(f"{col} (Old: {old_v})", value=old_v, key=f"ed_{edit_tab}_{rec_obj['id']}_{col}")
-                if st.form_submit_button("💾 Save All New Changes", type="primary"):
-                    update_tab_cell(edit_tab, rec_obj["id"], updates)
-                    st.success("Record safaltapurvak update thai gayo che!")
-                    st.rerun()
+            if not mrs_df.empty:
+                st.markdown("#### Existing MRs")
+                st.dataframe(mrs_df, use_container_width=True, hide_index=True)
+
+        # --- 2. ADD / EDIT PRODUCT ---
+        with m_tab2:
+            st.markdown("#### Navo Product Add Karo")
+            with st.form("add_prod_form"):
+                c1, c2 = st.columns(2)
+                with c1:
+                    np_name = st.text_input("Product Name *:")
+                    np_cat = st.text_input("Category (e.g., Liquid, Bolus, Powder):")
+                    np_pack = st.text_input("Pack Size (e.g., 500 ml, 1 Ltr):")
+                with c2:
+                    np_pts = st.number_input("PTS Rate (₹):", min_value=0.0, value=0.0)
+                    np_mrp = st.number_input("MRP (₹):", min_value=0.0, value=0.0)
+                    np_act = st.selectbox("Active:", ["Yes", "No"], key="p_act")
+                if st.form_submit_button("➕ Add Product", type="primary"):
+                    if not np_name.strip():
+                        st.warning("Product nu naam farjiyat che.")
+                    else:
+                        append_row_to_tab("products", {
+                            "id": gen_id("PRD"), "name": np_name.strip(), "category": np_cat.strip(),
+                            "pack": np_pack.strip(), "pts": np_pts, "mrp": np_mrp, "active": np_act
+                        })
+                        st.success(f"Product **{np_name}** add thai gayo!")
+                        st.rerun()
+
+            if not products_df.empty:
+                st.markdown("#### Existing Products")
+                st.dataframe(products_df, use_container_width=True, hide_index=True)
+
+        # --- 3. ADD / EDIT STOCKIST ---
+        with m_tab3:
+            st.markdown("#### Navo Stockist Add Karo")
+            mr_opts = sorted(mrs_df["name"].dropna().astype(str).unique().tolist()) if not mrs_df.empty else []
+            with st.form("add_sk_form"):
+                c1, c2 = st.columns(2)
+                with c1:
+                    ns_name = st.text_input("Stockist Name *:")
+                    ns_town = st.text_input("Town / City:")
+                with c2:
+                    ns_mob = st.text_input("Mobile:")
+                    ns_mr = st.selectbox("Assigned MR:", [""] + mr_opts)
+                ns_note = st.text_input("Notes:")
+                if st.form_submit_button("➕ Add Stockist", type="primary"):
+                    if not ns_name.strip():
+                        st.warning("Stockist nu naam farjiyat che.")
+                    else:
+                        append_row_to_tab("stockists", {
+                            "id": gen_id("STK"), "name": ns_name.strip(), "town": ns_town.strip(),
+                            "mobile": ns_mob.strip(), "assigned_mr": ns_mr, "notes": ns_note.strip()
+                        })
+                        st.success(f"Stockist **{ns_name}** add thai gayo!")
+                        st.rerun()
+
+            if not stockists_df.empty:
+                st.markdown("#### Existing Stockists")
+                st.dataframe(stockists_df, use_container_width=True, hide_index=True)
+
+        # --- 4. UNIVERSAL EDITOR (Safe Edit Mode Only) ---
+        with m_tab4:
+            st.markdown("#### ✏️ Universal Editor (Koi pan MR / Product / Doctor Edit Karo — Delete Nathi)")
+            edit_tab = st.selectbox("1) Select Sheet:", list(SCHEMA.keys()))
+            edf = db[edit_tab]
+            if edf.empty or "id" not in edf.columns:
+                st.info("Aa sheet ma haju koi record nathi.")
+            else:
+                label_col = "name" if "name" in edf.columns else ("party_name" if "party_name" in edf.columns else edf.columns[0])
+                rec_map = {f"{r['id']} — {r[label_col]}": r for _, r in edf.iterrows()}
+                sel_rec_key = st.selectbox("2) Select Record:", list(rec_map.keys()))
+                rec_obj = rec_map[sel_rec_key]
+
+                with st.form("universal_edit_form"):
+                    updates = {}
+                    for col in SCHEMA[edit_tab]:
+                        if col == "id":
+                            continue
+                        old_v = str(rec_obj.get(col, ""))
+                        updates[col] = st.text_input(f"{col} (Old: {old_v})", value=old_v, key=f"ed_{edit_tab}_{rec_obj['id']}_{col}")
+                    if st.form_submit_button("💾 Save All New Changes", type="primary"):
+                        update_tab_cell(edit_tab, rec_obj["id"], updates)
+                        st.success("Record safaltapurvak update thai gayo che!")
+                        st.rerun()
+
+        # --- 5. EXCEL BACKUP ---
+        with m_tab5:
+            excel_data = export_excel_backup(db)
+            st.download_button(
+                label="📥 Download Full Excel Backup (.xlsx)",
+                data=excel_data,
+                file_name=f"UVP_CRM_Backup_{today_str()}.xlsx",
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            )
