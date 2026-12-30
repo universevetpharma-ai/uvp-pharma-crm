@@ -1,7 +1,8 @@
 import io
 import time
 import uuid
-from datetime import datetime, date
+import json
+from datetime import datetime, date, timedelta
 
 import gspread
 import pandas as pd
@@ -51,6 +52,7 @@ SCHEMA = {
     "settings": ["key", "value"],
 }
 
+# Minimal clean styling
 st.markdown("""
 <style>
 .route-banner {
@@ -61,6 +63,12 @@ st.markdown("""
     border-radius: 8px;
     font-weight: 600;
     text-align: center;
+}
+.metric-card {
+    background: #f8f9fa;
+    border: 1px solid #e9ecef;
+    border-radius: 10px;
+    padding: 12px 16px;
 }
 </style>
 """, unsafe_allow_html=True)
@@ -85,13 +93,6 @@ def now_str():
     return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
 
-def safe_float(val, default=0.0):
-    try:
-        return float(str(val).strip())
-    except Exception:
-        return default
-
-
 # ==============================================================================
 # GOOGLE SHEETS CONNECTION
 # ==============================================================================
@@ -113,6 +114,7 @@ def get_spreadsheet():
 
 
 def init_cloud_tabs_once():
+    """Ensures all 13 tabs and headers exist (including reports_to in mrs)."""
     sh = get_spreadsheet()
     existing_titles = {ws.title: ws for ws in sh.worksheets()}
     for tab, headers in SCHEMA.items():
@@ -127,7 +129,8 @@ def init_cloud_tabs_once():
             else:
                 missing_cols = [h for h in headers if h not in first_row]
                 if missing_cols:
-                    ws.update("A1", [first_row + missing_cols])
+                    updated_row = first_row + missing_cols
+                    ws.update("A1", [updated_row])
 
 
 @st.cache_data(ttl=60, show_spinner=False)
@@ -249,6 +252,7 @@ dcr_calls_df = db["dcr_calls"]
 orders_df = db["orders"]
 samples_df = db["samples"]
 stockist_orders_df = db["stockist_orders"]
+followups_df = db["followups"]
 
 
 # ==============================================================================
@@ -398,7 +402,7 @@ if role_mode == "MR Field Portal":
                     o_prod = st.selectbox("Product (Order):", prod_list, key="o_prod")
                     o_qty = st.number_input("Qty:", min_value=1, value=1, step=1, key="o_qty")
                     p_match = products_df[products_df["name"] == o_prod]
-                    def_rate = safe_float(p_match.iloc[0]["pts"]) if not p_match.empty else 0.0
+                    def_rate = float(p_match.iloc[0]["pts"]) if (not p_match.empty and str(p_match.iloc[0]["pts"]).replace(".", "", 1).isdigit()) else 0.0
                     o_rate = st.number_input("Rate (₹):", min_value=0.0, value=def_rate, key="o_rate")
                     if st.button("➕ Add Order Item"):
                         st.session_state["call_cart_orders"].append({
@@ -533,20 +537,6 @@ if role_mode == "MR Field Portal":
                     st.success(f"**{p_name}** ({final_town}) add thai gayo che!")
                     st.rerun()
 
-        if not mr_parties.empty:
-            st.divider()
-            st.subheader("Update Existing Doctor Mobile / Notes")
-            p_map = {f"{r['name']} ({r['town']})": r for _, r in mr_parties.iterrows()}
-            sel_up = st.selectbox("Doctor pasand karo:", list(p_map.keys()), key="up_party_sel")
-            up_rec = p_map[sel_up]
-            with st.form("update_party_contact_form"):
-                new_mob = st.text_input("Mobile Number:", value=str(up_rec.get("mobile", "")))
-                new_note = st.text_input("Notes:", value=str(up_rec.get("notes", "")))
-                if st.form_submit_button("Update Contact"):
-                    update_tab_cell("parties", up_rec["id"], {"mobile": new_mob.strip(), "notes": new_note.strip()})
-                    st.success("Contact detail update thai gai che!")
-                    st.rerun()
-
     # --------------------------------------------------------------------------
     # TAB 4: STOCKIST PRIMARY ORDER
     # --------------------------------------------------------------------------
@@ -663,7 +653,7 @@ else:
             "📥 Excel Backup"
         ])
 
-        # --- 1. ADD / EDIT MR (with reports_to for Tharad -> Dhanera) ---
+        # --- 1. ADD / EDIT MR ---
         with m_tab1:
             st.markdown("#### Navo MR Add Karo")
             all_mr_names = sorted(mrs_df["name"].dropna().astype(str).unique().tolist()) if not mrs_df.empty else []
@@ -750,7 +740,7 @@ else:
 
         # --- 4. UNIVERSAL EDITOR (Safe Edit Mode Only) ---
         with m_tab4:
-            st.markdown("#### ✏️ Universal Editor (Koi pan MR / Product / Doctor Edit Karo — Delete Nathi)")
+            st.markdown("#### ✏️ Universal Editor (Safe Edit Mode — Kai Delete Nathi Thatu)")
             edit_tab = st.selectbox("1) Select Sheet:", list(SCHEMA.keys()))
             edf = db[edit_tab]
             if edf.empty or "id" not in edf.columns:
