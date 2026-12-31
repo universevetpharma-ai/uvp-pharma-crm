@@ -1020,7 +1020,7 @@ else:
     all_routes = read_tab("route_plans")
 
     # --------------------------------------------------------------------------
-    # CEO TAB 1: ROI MIRROR, PRODUCTIVE CALL %, DEAD DOCTOR ALERT
+    # CEO TAB 1: ROI MIRROR, DAILY CALL DETAILS, DEAD DOCTOR ALERT
     # --------------------------------------------------------------------------
     with ceo_tabs[0]:
         col_f1, col_f2, col_f3, col_f4 = st.columns(4)
@@ -1084,6 +1084,37 @@ else:
                     "Total Recovery (₹)": coll_sum + dr_coll_sum
                 })
             st.dataframe(pd.DataFrame(summary_rows), use_container_width=True, hide_index=True)
+
+        # --- NEW: DAILY CALL DETAILS (KONE MALYA, SAMPLE & ORDER) ---
+        st.markdown("---")
+        st.subheader("📋 Daily Call Details (Kone Malya, Sample & Order)")
+        dc_col1, dc_col2 = st.columns([1.5, 2.5])
+        mr_filter_list = ["All MRs"] + (mrs_df["name"].tolist() if not mrs_df.empty else [])
+        sel_log_mr = dc_col1.selectbox("Filter by MR:", mr_filter_list, key="ceo_dcr_log_mr")
+
+        dcr_view = filt_dcr.copy() if not filt_dcr.empty else pd.DataFrame()
+        if sel_log_mr != "All MRs" and not dcr_view.empty:
+            dcr_view = dcr_view[dcr_view["mr_name"] == sel_log_mr]
+
+        if dcr_view.empty:
+            st.info("Selected date / MR mate koi field calls nathi.")
+        else:
+            dv_pob = pd.to_numeric(dcr_view["pob_amount"], errors="coerce").fillna(0).sum()
+            dv_samp = pd.to_numeric(dcr_view["sample_amount"], errors="coerce").fillna(0).sum()
+            dc_col2.markdown(
+                f"<br>**Total Calls:** {len(dcr_view)} &nbsp;|&nbsp; **Samples:** ₹ {dv_samp:,.0f} &nbsp;|&nbsp; **Order (POB):** ₹ {dv_pob:,.0f}",
+                unsafe_allow_html=True
+            )
+            show_cols = [
+                "visit_date", "mr_name", "town", "party_name", "party_type",
+                "sample_product", "sample_amount", "pob_amount", "pob_details", "remarks"
+            ]
+            avail_cols = [c for c in show_cols if c in dcr_view.columns]
+            st.dataframe(
+                dcr_view[avail_cols].sort_values("visit_date", ascending=False),
+                use_container_width=True,
+                hide_index=True
+            )
 
         st.markdown("---")
         st.subheader("🚨 Zero-Order Doctor Alert (3+ Visits, ₹0 Order)")
