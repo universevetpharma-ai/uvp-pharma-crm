@@ -346,7 +346,7 @@ if role == "Field Team Portal (MR)":
 
     if len(team_mrs) > 1:
         st.sidebar.markdown("---")
-        selected_mr = st.sidebar.selectbox("👥 View Territory / MR:", team_mrs, index=0)
+        selected_mr = st.sidebar.selectbox("👥 View Territory / MR:", team_mrs, index=0, key=f"team_sel_{logged_in_mr}")
         if selected_mr != logged_in_mr:
             st.sidebar.caption(f"Senior Mode: Viewing **{selected_mr}**")
     else:
@@ -366,12 +366,24 @@ if role == "Field Team Portal (MR)":
 
     all_routes = read_tab("route_plans")
     today_str = str(date.today())
-    my_today_route_df = all_routes[(all_routes["mr_name"] == selected_mr) & (all_routes["plan_date"] == today_str)] if not all_routes.empty else pd.DataFrame()
-    mr_parties = parties_df[parties_df["assigned_mr"].astype(str).str.strip() == selected_mr.strip()] if not parties_df.empty else pd.DataFrame()
+    sel_mr_norm = str(selected_mr).strip().lower()
+
+    my_today_route_df = all_routes[
+        (all_routes["mr_name"].astype(str).str.strip().str.lower() == sel_mr_norm)
+        & (all_routes["plan_date"].astype(str).str.strip() == today_str)
+    ] if not all_routes.empty else pd.DataFrame()
+
+    mr_parties = parties_df[
+        parties_df["assigned_mr"].astype(str).str.strip().str.lower() == sel_mr_norm
+    ] if not parties_df.empty else pd.DataFrame()
+
     known_towns = sorted(list(set(mr_parties["town"].dropna().astype(str).str.strip().tolist()))) if not mr_parties.empty else []
     known_towns = [t for t in known_towns if t]
     prod_list = products_df["name"].tolist() if not products_df.empty else []
-    mr_stockists = stockists_df[stockists_df["assigned_mr"].astype(str).str.strip() == selected_mr.strip()] if not stockists_df.empty else pd.DataFrame()
+
+    mr_stockists = stockists_df[
+        stockists_df["assigned_mr"].astype(str).str.strip().str.lower() == sel_mr_norm
+    ] if not stockists_df.empty else pd.DataFrame()
     st_options = mr_stockists["firm_name"].tolist() if not mr_stockists.empty else (stockists_df["firm_name"].tolist() if not stockists_df.empty else [])
 
     # --------------------------------------------------------------------------
@@ -421,7 +433,12 @@ if role == "Field Team Portal (MR)":
             else:
                 route_choices.append("-- Show All Towns --")
             default_idx = route_choices.index(active_route) if active_route in route_choices else 0
-            selected_route_filter = st.selectbox("📍 Today's Area / Route:", route_choices, index=default_idx)
+            selected_route_filter = st.selectbox(
+                "📍 Today's Area / Route:",
+                route_choices,
+                index=default_idx,
+                key=f"route_sel_{selected_mr}"
+            )
 
             if (
                 today_route_row_id is not None
@@ -451,17 +468,17 @@ if role == "Field Team Portal (MR)":
         # STEP 1: DOCTOR / CUSTOMER SELECTION
         st.markdown("---")
         st.markdown("#### 1) 👨‍⚕️ Doctor / Medical Store")
-        party_mode = st.radio("Select Option:", ["Choose from Area List", "Add New Doctor / Medical Store"], horizontal=True, key="dcr_pmode")
+        party_mode = st.radio("Select Option:", ["Choose from Area List", "Add New Doctor / Medical Store"], horizontal=True, key=f"dcr_pmode_{selected_mr}")
 
         if party_mode == "Choose from Area List" and not filtered_parties.empty:
             c1, c2, c3 = st.columns(3)
             display_labels = [f"{r['name']} — {r['town']}" for _, r in filtered_parties.iterrows()]
             label_to_idx = {lbl: idx for lbl, idx in zip(display_labels, filtered_parties.index)}
-            chosen_lbl = c1.selectbox("Doctor / Medical Name *", display_labels, key="dcr_p_sel")
+            chosen_lbl = c1.selectbox("Doctor / Medical Name *", display_labels, key=f"dcr_p_sel_{selected_mr}")
             p_row = filtered_parties.loc[label_to_idx[chosen_lbl]]
             p_name = p_row["name"]
-            p_type = c2.text_input("Type", value=p_row["party_type"], disabled=True, key="dcr_pt_dis")
-            p_town = c3.text_input("Village / Taluka", value=p_row["town"], disabled=True, key="dcr_tw_dis")
+            p_type = c2.text_input("Type", value=p_row["party_type"], disabled=True, key=f"dcr_pt_dis_{selected_mr}")
+            p_town = c3.text_input("Village / Taluka", value=p_row["town"], disabled=True, key=f"dcr_tw_dis_{selected_mr}")
             p_mob_new = ""
 
             with st.expander(f"📱 Update Contact Details for {p_name}"):
@@ -482,11 +499,11 @@ if role == "Field Team Portal (MR)":
             if party_mode == "Choose from Area List" and filtered_parties.empty:
                 st.info("No doctors in this area yet. Add a new doctor below to save in your list.")
             c1, c2, c3, c4_m = st.columns([2, 1.2, 1.5, 1.3])
-            p_name = c1.text_input("New Doctor / Medical Name *", key="dcr_new_name")
-            p_type = c2.selectbox("Type *", ["Vet Doctor", "Paravet", "Medical Store"], key="dcr_new_type")
+            p_name = c1.text_input("New Doctor / Medical Name *", key=f"dcr_new_name_{selected_mr}")
+            p_type = c2.selectbox("Type *", ["Vet Doctor", "Paravet", "Medical Store"], key=f"dcr_new_type_{selected_mr}")
             default_town_val = "" if selected_route_filter == "-- Show All Towns --" else selected_route_filter
-            p_town = c3.text_input("Village / Taluka *", value=default_town_val, placeholder="e.g., Dhrangadhra", key="dcr_new_town")
-            p_mob_new = c4_m.text_input("Mobile No. (Optional)", max_chars=10, key="dcr_new_mob")
+            p_town = c3.text_input("Village / Taluka *", value=default_town_val, placeholder="e.g., Dhrangadhra", key=f"dcr_new_town_{selected_mr}")
+            p_mob_new = c4_m.text_input("Mobile No. (Optional)", max_chars=10, key=f"dcr_new_mob_{selected_mr}")
 
         # STEP 2: FREE SAMPLES
         st.markdown("#### 2) 🎁 Samples Given (Optional)")
@@ -602,7 +619,10 @@ if role == "Field Team Portal (MR)":
 
         st.markdown("#### Today's Calls")
         all_dcr = read_tab("dcr_logs")
-        today_calls = all_dcr[(all_dcr["mr_name"] == selected_mr) & (all_dcr["visit_date"] == today_str)] if not all_dcr.empty else pd.DataFrame()
+        today_calls = all_dcr[
+            (all_dcr["mr_name"].astype(str).str.strip().str.lower() == sel_mr_norm)
+            & (all_dcr["visit_date"] == today_str)
+        ] if not all_dcr.empty else pd.DataFrame()
         if not today_calls.empty:
             st.dataframe(today_calls[["timestamp", "party_name", "town", "products_detailed", "sample_product", "pob_amount", "pob_details"]], use_container_width=True, hide_index=True)
         else:
@@ -625,8 +645,8 @@ if role == "Field Team Portal (MR)":
                 curr_d = week_start + timedelta(days=d_i)
                 col_d1, col_d2, col_d3 = st.columns([1.2, 1.5, 1.5])
                 col_d1.markdown(f"**{curr_d.strftime('%A')}**<br>{curr_d.strftime('%d-%b-%Y')}", unsafe_allow_html=True)
-                sel_t = col_d2.selectbox("Existing Area", ["-- Select --"] + known_towns, key=f"rt_sel_{d_i}")
-                new_t = col_d3.text_input("Or New Town / Taluka", key=f"rt_txt_{d_i}", placeholder="e.g., Dhrangadhra")
+                sel_t = col_d2.selectbox("Existing Area", ["-- Select --"] + known_towns, key=f"rt_sel_{selected_mr}_{d_i}")
+                new_t = col_d3.text_input("Or New Town / Taluka", key=f"rt_txt_{selected_mr}_{d_i}", placeholder="e.g., Dhrangadhra")
                 day_entries.append((str(curr_d), sel_t, new_t))
 
             if st.form_submit_button("Save Weekly Plan", use_container_width=True):
@@ -643,7 +663,7 @@ if role == "Field Team Portal (MR)":
                     st.success(f"Plan saved for **{saved_cnt} days**!")
                     st.rerun()
 
-        my_routes = all_routes[all_routes["mr_name"] == selected_mr] if not all_routes.empty else pd.DataFrame()
+        my_routes = all_routes[all_routes["mr_name"].astype(str).str.strip().str.lower() == sel_mr_norm] if not all_routes.empty else pd.DataFrame()
         if not my_routes.empty:
             st.dataframe(my_routes.iloc[::-1][["plan_date", "planned_route", "actual_route"]], use_container_width=True, hide_index=True)
 
@@ -653,7 +673,10 @@ if role == "Field Team Portal (MR)":
     with tab3:
         st.subheader("Upcoming & Due Follow-Ups")
         all_dcr = read_tab("dcr_logs")
-        my_dcr = all_dcr[(all_dcr["mr_name"] == selected_mr) & (all_dcr["party_type"] != "Leave / Non-Field")] if not all_dcr.empty else pd.DataFrame()
+        my_dcr = all_dcr[
+            (all_dcr["mr_name"].astype(str).str.strip().str.lower() == sel_mr_norm)
+            & (all_dcr["party_type"] != "Leave / Non-Field")
+        ] if not all_dcr.empty else pd.DataFrame()
         fup_df = my_dcr[(my_dcr["next_followup"] != "") & (my_dcr["next_followup"] <= today_str)] if not my_dcr.empty else pd.DataFrame()
         if not fup_df.empty:
             st.info(f"You have **{len(fup_df)}** follow-ups planned for today.")
@@ -784,7 +807,7 @@ if role == "Field Team Portal (MR)":
         st.caption("Order aaje nakhi shako cho ane pakku bill photo male tyare niche upload kari dejo.")
 
         all_targets = read_tab("doctor_yearly_targets")
-        yearly_docs = all_targets[(all_targets["assigned_mr"] == selected_mr) & (all_targets["status"] == "Active")] if not all_targets.empty else pd.DataFrame()
+        yearly_docs = all_targets[(all_targets["assigned_mr"].astype(str).str.strip().str.lower() == sel_mr_norm) & (all_targets["status"] == "Active")] if not all_targets.empty else pd.DataFrame()
         doc_options = yearly_docs["doctor_name"].tolist() if not yearly_docs.empty else (all_targets["doctor_name"].tolist() if not all_targets.empty else [])
         medical_stores_df = parties_df[parties_df["party_type"] == "Medical Store"] if not parties_df.empty else pd.DataFrame()
         known_medicals = sorted(list(set(medical_stores_df["name"].dropna().astype(str).str.strip().tolist()))) if not medical_stores_df.empty else []
@@ -826,7 +849,7 @@ if role == "Field Team Portal (MR)":
                         st.rerun()
 
         all_bills = read_tab("pob_bills")
-        my_pending_bills = all_bills[(all_bills["mr_name"] == selected_mr) & (all_bills["verification_status"] == "Pending Bill")] if not all_bills.empty else pd.DataFrame()
+        my_pending_bills = all_bills[(all_bills["mr_name"].astype(str).str.strip().str.lower() == sel_mr_norm) & (all_bills["verification_status"] == "Pending Bill")] if not all_bills.empty else pd.DataFrame()
         if not my_pending_bills.empty:
             st.info(f"📸 **{len(my_pending_bills)}** orders are waiting for bill photos when available:")
             with st.form("upload_later_bill_form", clear_on_submit=True):
@@ -878,7 +901,7 @@ if role == "Field Team Portal (MR)":
                     st.rerun()
 
         all_deals = read_tab("special_deals")
-        my_deals = all_deals[all_deals["mr_name"] == selected_mr] if not all_deals.empty else pd.DataFrame()
+        my_deals = all_deals[all_deals["mr_name"].astype(str).str.strip().str.lower() == sel_mr_norm] if not all_deals.empty else pd.DataFrame()
         if not my_deals.empty:
             st.markdown("#### Your Scheme Requests")
             st.dataframe(my_deals.iloc[::-1][["id", "deal_date", "doctor_or_chemist", "product_name", "committed_qty", "additional_free_qty", "status", "bill_no"]], use_container_width=True, hide_index=True)
@@ -914,11 +937,11 @@ if role == "Field Team Portal (MR)":
         all_doc_pay = read_tab("doctor_mr_payments")
         all_bills = read_tab("pob_bills")
 
-        w_dcr = all_dcr[(all_dcr["mr_name"] == selected_mr) & (all_dcr["visit_date"] >= str(week_start)) & (all_dcr["party_type"] != "Leave / Non-Field")] if not all_dcr.empty else pd.DataFrame()
-        w_lv = all_dcr[(all_dcr["mr_name"] == selected_mr) & (all_dcr["visit_date"] >= str(week_start)) & (all_dcr["party_type"] == "Leave / Non-Field")] if not all_dcr.empty else pd.DataFrame()
-        w_pay = all_pay[(all_pay["mr_name"] == selected_mr) & (all_pay["entry_date"] >= str(week_start))] if not all_pay.empty else pd.DataFrame()
-        w_dpay = all_doc_pay[(all_doc_pay["mr_name"] == selected_mr) & (all_doc_pay["entry_date"] >= str(week_start))] if not all_doc_pay.empty else pd.DataFrame()
-        pend_bills_cnt = len(all_bills[(all_bills["mr_name"] == selected_mr) & (all_bills["verification_status"] == "Pending Bill")]) if not all_bills.empty else 0
+        w_dcr = all_dcr[(all_dcr["mr_name"].astype(str).str.strip().str.lower() == sel_mr_norm) & (all_dcr["visit_date"] >= str(week_start)) & (all_dcr["party_type"] != "Leave / Non-Field")] if not all_dcr.empty else pd.DataFrame()
+        w_lv = all_dcr[(all_dcr["mr_name"].astype(str).str.strip().str.lower() == sel_mr_norm) & (all_dcr["visit_date"] >= str(week_start)) & (all_dcr["party_type"] == "Leave / Non-Field")] if not all_dcr.empty else pd.DataFrame()
+        w_pay = all_pay[(all_pay["mr_name"].astype(str).str.strip().str.lower() == sel_mr_norm) & (all_pay["entry_date"] >= str(week_start))] if not all_pay.empty else pd.DataFrame()
+        w_dpay = all_doc_pay[(all_doc_pay["mr_name"].astype(str).str.strip().str.lower() == sel_mr_norm) & (all_doc_pay["entry_date"] >= str(week_start))] if not all_doc_pay.empty else pd.DataFrame()
+        pend_bills_cnt = len(all_bills[(all_bills["mr_name"].astype(str).str.strip().str.lower() == sel_mr_norm) & (all_bills["verification_status"] == "Pending Bill")]) if not all_bills.empty else 0
 
         w_calls = len(w_dcr)
         w_pob_num = pd.to_numeric(w_dcr["pob_amount"], errors="coerce").fillna(0) if not w_dcr.empty else pd.Series(dtype=float)
@@ -948,15 +971,15 @@ if role == "Field Team Portal (MR)":
         today = date.today()
         month_start = str(today.replace(day=1))
         next_month_str = (today.replace(day=1) + timedelta(days=32)).strftime("%B-%Y")
-        curr_dcr = all_dcr[(all_dcr["mr_name"] == selected_mr) & (all_dcr["visit_date"] >= month_start)] if not all_dcr.empty else pd.DataFrame()
-        curr_pay = all_pay[(all_pay["mr_name"] == selected_mr) & (all_pay["entry_date"] >= month_start)] if not all_pay.empty else pd.DataFrame()
+        curr_dcr = all_dcr[(all_dcr["mr_name"].astype(str).str.strip().str.lower() == sel_mr_norm) & (all_dcr["visit_date"] >= month_start)] if not all_dcr.empty else pd.DataFrame()
+        curr_pay = all_pay[(all_pay["mr_name"].astype(str).str.strip().str.lower() == sel_mr_norm) & (all_pay["entry_date"] >= month_start)] if not all_pay.empty else pd.DataFrame()
         pob_total = pd.to_numeric(curr_dcr["pob_amount"], errors="coerce").sum() if not curr_dcr.empty else 0.0
         sec_total = pd.to_numeric(curr_pay["secondary_sale"], errors="coerce").sum() if not curr_pay.empty else 0.0
         effective_sale = max(pob_total, sec_total)
         allowed_budget = round(effective_sale * SAMPLE_LIMIT_PCT, 2)
 
         all_reqs = read_tab("sample_requisitions")
-        req_df = all_reqs[(all_reqs["mr_name"] == selected_mr) & (all_reqs["for_month"] == next_month_str)] if not all_reqs.empty else pd.DataFrame()
+        req_df = all_reqs[(all_reqs["mr_name"].astype(str).str.strip().str.lower() == sel_mr_norm) & (all_reqs["for_month"] == next_month_str)] if not all_reqs.empty else pd.DataFrame()
         used_budget = pd.to_numeric(req_df[req_df["status"] != "Rejected"]["total_value"], errors="coerce").sum() if not req_df.empty else 0.0
         remaining_budget = round(allowed_budget - used_budget, 2)
 
@@ -1085,7 +1108,7 @@ else:
                 })
             st.dataframe(pd.DataFrame(summary_rows), use_container_width=True, hide_index=True)
 
-        # --- NEW: DAILY CALL DETAILS (KONE MALYA, SAMPLE & ORDER) ---
+        # --- DAILY CALL DETAILS (KONE MALYA, SAMPLE & ORDER) ---
         st.markdown("---")
         st.subheader("📋 Daily Call Details (Kone Malya, Sample & Order)")
         dc_col1, dc_col2 = st.columns([1.5, 2.5])
