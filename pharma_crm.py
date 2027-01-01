@@ -1168,9 +1168,92 @@ else:
                     st.rerun()
 
     # --------------------------------------------------------------------------
-    # CEO TAB 2: ROUTES & LEAVES
+    # CEO TAB 2: PRIVATE ROUTE COVERAGE TRACKER + ROUTES & LEAVES
     # --------------------------------------------------------------------------
     with ceo_tabs[1]:
+        st.subheader("🕵️ Route Coverage Tracker (Ketla Dr Malya vs. Baki)")
+        rc1, rc2, rc3 = st.columns([1.2, 1.5, 1.5])
+        cov_date = rc1.date_input("Select Date:", value=date.today(), key="ceo_cov_date")
+        cov_mr_list = mrs_df["name"].tolist() if not mrs_df.empty else []
+        if not cov_mr_list:
+            st.info("No MRs found.")
+        else:
+            cov_mr = rc2.selectbox("Select MR:", cov_mr_list, key="ceo_cov_mr")
+            cov_mr_norm = str(cov_mr).strip().lower()
+            cov_date_str = str(cov_date)
+
+            cov_parties = parties_df[
+                parties_df["assigned_mr"].astype(str).str.strip().str.lower() == cov_mr_norm
+            ].copy() if not parties_df.empty else pd.DataFrame()
+            cov_towns = sorted(list(set(cov_parties["town"].dropna().astype(str).str.strip().tolist()))) if not cov_parties.empty else []
+            cov_towns = [t for t in cov_towns if t]
+
+            mr_day_rt = all_routes[
+                (all_routes["mr_name"].astype(str).str.strip().str.lower() == cov_mr_norm)
+                & (all_routes["plan_date"].astype(str).str.strip() == cov_date_str)
+            ] if not all_routes.empty else pd.DataFrame()
+
+            auto_rt = ""
+            if not mr_day_rt.empty:
+                auto_rt = str(mr_day_rt.iloc[-1]["actual_route"] or mr_day_rt.iloc[-1]["planned_route"]).strip()
+
+            rt_options = list(cov_towns)
+            if auto_rt and auto_rt not in rt_options:
+                rt_options.insert(0, auto_rt)
+            if not rt_options:
+                rt_options = ["No Route Found"]
+
+            def_rt_idx = rt_options.index(auto_rt) if auto_rt in rt_options else 0
+            cov_route = rc3.selectbox("Route / Town:", rt_options, index=def_rt_idx, key=f"ceo_cov_rt_{cov_mr}_{cov_date_str}")
+
+            if cov_route != "No Route Found" and not cov_parties.empty:
+                norm_cov_rt = normalize_name(cov_route)
+                route_drs = cov_parties[
+                    cov_parties["town"].apply(lambda x: norm_cov_rt in normalize_name(x) or normalize_name(x) in norm_cov_rt)
+                ].copy()
+
+                day_calls = all_dcr[
+                    (all_dcr["mr_name"].astype(str).str.strip().str.lower() == cov_mr_norm)
+                    & (all_dcr["visit_date"].astype(str).str.strip() == cov_date_str)
+                    & (all_dcr["party_type"] != "Leave / Non-Field")
+                ].copy() if not all_dcr.empty else pd.DataFrame()
+
+                visited_norms = set(day_calls["party_name"].apply(normalize_name).tolist()) if not day_calls.empty else set()
+                route_drs["is_visited"] = route_drs["name"].apply(lambda n: normalize_name(n) in visited_norms)
+
+                visited_drs = route_drs[route_drs["is_visited"] == True]
+                pending_drs = route_drs[route_drs["is_visited"] == False]
+
+                tot_cnt = len(route_drs)
+                vis_cnt = len(visited_drs)
+                pen_cnt = len(pending_drs)
+                cov_pct = round((vis_cnt / tot_cnt) * 100, 1) if tot_cnt > 0 else 0.0
+
+                cm1, cm2, cm3, cm4 = st.columns(4)
+                cm1.metric("Route na Total Dr", f"{tot_cnt}")
+                cm2.metric("✅ Malya (Visited)", f"{vis_cnt}")
+                cm3.metric("❌ Baki (Missed)", f"{pen_cnt}")
+                cm4.metric("Coverage %", f"{cov_pct}%")
+
+                vc1, vc2 = st.columns(2)
+                with vc1:
+                    st.markdown("##### ✅ Visited Today (Malya)")
+                    if not day_calls.empty:
+                        v_cols = [c for c in ["party_name", "town", "sample_product", "pob_amount", "remarks"] if c in day_calls.columns]
+                        st.dataframe(day_calls[v_cols], use_container_width=True, hide_index=True)
+                    else:
+                        st.info("Aaje koi call entry nathi.")
+                with vc2:
+                    st.markdown("##### ❌ Not Visited / Baki Doctors")
+                    if not pending_drs.empty:
+                        p_cols = [c for c in ["name", "party_type", "town", "mobile", "category"] if c in pending_drs.columns]
+                        st.dataframe(pending_drs[p_cols], use_container_width=True, hide_index=True)
+                    else:
+                        st.success("Aa route na badha j doctors ne mali lidhu che!")
+            else:
+                st.info("Aa MR / Route mate koi Doctor list nathi mali.")
+
+        st.markdown("---")
         st.subheader("Team Leave Log")
         all_leaves = all_dcr[all_dcr["party_type"] == "Leave / Non-Field"] if not all_dcr.empty else pd.DataFrame()
         st.dataframe(all_leaves.iloc[::-1] if not all_leaves.empty else pd.DataFrame(), use_container_width=True, hide_index=True)
